@@ -34,8 +34,9 @@ GROUP_LABEL_H = 40
 
 # Text sizing. These are estimates for Obsidian's default theme at default zoom:
 # roughly 7.5px per character and 24px per rendered line, plus card padding.
-# They are good enough to keep cards from clipping, not exact - a node that must
-# be a precise size should carry an explicit width/height, which is respected.
+# They are good enough to keep cards from clipping, not exact. A card that needs
+# different proportions carries an explicit width; its height still follows from
+# the text, so the card cannot end up smaller than what it holds.
 CHAR_W = 7.5
 LINE_H = 24
 TEXT_PAD = 40
@@ -67,9 +68,20 @@ def snap(value):
 def size_for(node):
     """(width, height) for a node, from its content.
 
-    An explicit width or height on the node always wins; only the missing half
-    is derived. Callers that know better - an image whose real aspect ratio has
-    been measured - set both before calling.
+    Width is a layout choice, so an explicit one is honoured and the rest is
+    derived from it. The height of a markdown card is not a choice: it is a
+    function of the text at that width, and it is recomputed on every build.
+
+    That asymmetry is deliberate. Build writes its own output back into the
+    file, so a stored height is almost always the last build's derived value
+    rather than something an author decided. Honouring it would mean editing a
+    card's text never resized the card, and the text would quietly clip - which
+    breaks the one workflow the whole design rests on, since editing and
+    rebuilding is how anything changes here.
+
+    Two kinds keep a stored height, because it is not recoverable from the
+    text: an image's height came from measuring the image, and a mermaid box is
+    a judgement the line-count heuristic cannot make for you.
     """
     kind = node.get("type")
     w = node.get("width")
@@ -80,10 +92,10 @@ def size_for(node):
         if text.lstrip().startswith("```mermaid"):
             body = [ln for ln in text.split("\n") if ln.strip()]
             dw, dh = MERMAID_LARGE if len(body) >= MERMAID_DENSE_LINES else MERMAID_SIZE
-        else:
-            dw = DEFAULT_TEXT_W
-            dh = text_height(text, w or DEFAULT_TEXT_W)
-    elif kind == "file":
+            return snap(w or dw), snap(h or dh)
+        width = snap(w or DEFAULT_TEXT_W)
+        return width, snap(text_height(text, width))
+    if kind == "file":
         dw, dh = PDF_SIZE if str(node.get("file", "")).lower().endswith(".pdf") else FILE_SIZE
     elif kind == "link":
         dw, dh = LINK_SIZE

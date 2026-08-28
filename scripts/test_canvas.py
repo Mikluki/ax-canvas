@@ -88,6 +88,7 @@ def main():
     try:
         test_layouts(tmp)
         test_idempotence(tmp)
+        test_resizing(tmp)
         test_semantics(tmp)
         test_errors(tmp)
         test_media(tmp)
@@ -145,6 +146,74 @@ def test_idempotence(tmp):
     ids = [n["id"] for n in json.loads(path.read_text())["nodes"]]
     check("minted ids are readable, not timestamps", ids == ["order-service-holds-the-cart", "billing"],
           f"got {ids}")
+
+
+def test_resizing(tmp):
+    section("EDITING TEXT RESIZES THE CARD")
+    # Build writes its output back into the same file, so a stored height is the
+    # last build's derived value. Honouring it would mean an edited card clipped
+    # its own text - the failure this pins down.
+    short = "## Auth\n\nIssues JWTs."
+    long = ("## Auth\n\nIssues and verifies JWTs. Owns the session model, the "
+            "refresh-token rotation policy, and the device-trust list. Talks to "
+            "Redis for revocation on every request, and to Postgres for the "
+            "durable user record.")
+
+    path = write(tmp / "resize.canvas", {"nodes": [
+        {"id": "auth", "type": "text", "text": short}], "edges": []})
+    run("build", path)
+    first = json.loads(path.read_text())["nodes"][0]["height"]
+
+    data = json.loads(path.read_text())
+    data["nodes"][0]["text"] = long
+    write(path, data)
+    run("build", path)
+    grown = json.loads(path.read_text())["nodes"][0]
+    check("a longer text grows the card", grown["height"] > first,
+          f"{first} -> {grown['height']}")
+    check("the card is tall enough for its text",
+          grown["height"] >= 24 * (len(long) // 34), f'height {grown["height"]}')
+
+    data = json.loads(path.read_text())
+    data["nodes"][0]["text"] = short
+    write(path, data)
+    run("build", path)
+    check("a shorter text shrinks it back",
+          json.loads(path.read_text())["nodes"][0]["height"] == first)
+
+    # Width is a layout choice and survives; height follows from it.
+    data = json.loads(path.read_text())
+    data["nodes"][0]["width"] = 600
+    data["nodes"][0]["text"] = long
+    write(path, data)
+    run("build", path)
+    wide = json.loads(path.read_text())["nodes"][0]
+    check("an explicit width is honoured", wide["width"] == 600, f'{wide["width"]}')
+    check("a wider card needs less height", wide["height"] < grown["height"],
+          f'{wide["height"]} vs {grown["height"]} at width 300')
+
+    # An image's height came from measuring the file, so it is not re-derived.
+    from PIL import Image
+    img = tmp / "wide.png"
+    Image.new("RGB", (1200, 400), (10, 10, 10)).save(img)
+    path = write(tmp / "img.canvas", {"nodes": [
+        {"id": "i", "type": "file", "src": str(img)}], "edges": []})
+    run("build", path)
+    measured = json.loads(path.read_text())["nodes"][0]
+    run("build", path)
+    again = json.loads(path.read_text())["nodes"][0]
+    check("a measured image keeps its size across rebuilds",
+          (measured["width"], measured["height"]) == (again["width"], again["height"]),
+          f'{measured["width"]}x{measured["height"]} -> {again["width"]}x{again["height"]}')
+
+    # A mermaid box is a judgement the heuristic cannot make, so it is kept.
+    path = write(tmp / "mer.canvas", {"nodes": [
+        {"id": "m", "type": "text", "width": 800, "height": 700,
+         "text": "```mermaid\ngraph LR\n  A --> B\n```"}], "edges": []})
+    run("build", path)
+    mer = json.loads(path.read_text())["nodes"][0]
+    check("an explicit mermaid box is kept",
+          (mer["width"], mer["height"]) == (800, 700), f'{mer["width"]}x{mer["height"]}')
 
 
 def test_semantics(tmp):

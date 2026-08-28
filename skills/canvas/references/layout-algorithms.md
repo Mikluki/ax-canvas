@@ -82,8 +82,20 @@ each, 24px per wrapped line, plus card padding, floored at 120px. These are
 estimates for Obsidian's default theme - close enough that cards do not clip, not
 exact.
 
-A node that must be a particular size should say so. An explicit `width` or
-`height` is always respected, and only the missing half is derived.
+Width is a layout choice and an explicit `width` is honoured. Height is not: a
+card's height is recomputed from its text on every build, so editing the text
+resizes the card and it can never end up smaller than what it holds. Setting a
+`height` on a text node has no effect - it is overwritten.
+
+That asymmetry exists because build writes its output back into the same file.
+A stored height is almost always the previous build's derived value rather than
+an author's decision, and honouring it would mean an edited card silently
+clipped its own text.
+
+Two kinds keep a stored height, because it cannot be recovered from the text:
+an image, whose height came from measuring the file, and a mermaid node, whose
+box is a judgement the line-count heuristic cannot make for you. Both accept an
+explicit `width` and `height`.
 
 Mermaid nodes get a fixed box, larger once the diagram passes seven non-blank
 lines. Images are measured and scaled to fit a 420px long side, preserving the
