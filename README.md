@@ -1,0 +1,200 @@
+# ax-canvas
+
+Obsidian Canvas diagrams, driven by an agent. `ax` for agent experience.
+
+Describe a system, get a laid-out `.canvas` file that opens natively in
+[Obsidian](https://obsidian.md/canvas).
+
+## Design
+
+An agent writes the canvas file; one command fills in the geometry. Everything else
+here follows from that split, and the split follows from these.
+
+**Attention is the scarce resource.**
+Whatever an agent spends on operating a tool is not spent on the problem. The measure
+of a tool is how little of it you have to hold in mind while doing the actual work.
+Hence three commands, no DSL, and no flags on the common path.
+
+**Script what an agent is bad at, not what it is slow at.**
+Agents are good at JSON, text, naming and structure. They are bad at arithmetic over
+many objects at once, at holding an invariant across a whole file, and at side effects
+they cannot see. A wrapper around a JSON append automates the part that was never hard
+and charges a round trip for it. So there is no `add-node` command, and there is a
+layout engine.
+
+**Author the whole file; do not mutate it piece by piece.**
+An incremental API manufactures problems that otherwise do not exist: which node did
+you mean, what order must things happen in, where does the next one go, and how do you
+take the last one back. Writing the file in one pass has none of them, because you had
+to hold the whole structure in mind to draw it anyway.
+
+**Derived state is derived every time.**
+Geometry is a function of content, so the build is a formatter rather than a one-way
+compiler: same input, byte-identical output. That is what buys no add/move/delete
+verbs, no backup files, no undo to manage, and an empty diff on a no-op rebuild. It is
+also why ids come from content and layouts are seeded deterministically - anything
+drawn from a clock or a random number generator would turn every rebuild into a
+spurious diff.
+
+**Semantics belong in the file, never reverse-engineered from output.**
+Which zone a node belongs to is a decision, not a coordinate. It is written down and
+honoured, so a layout can never quietly move a node into the wrong zone.
+
+**Verify, do not forbid.**
+Taking away the ability to write JSON does not prevent bad diagrams; it only prevents
+fixing them. Write freely, then be told immediately and precisely what is wrong. The
+build validates its input and its own output and writes nothing if either fails. On
+success it says one line.
+
+**Do not invent a language.**
+Every custom syntax has to be learned by the agent and taught by the docs, which is
+pure mechanism tax. The format here is JSON Canvas with the boring parts left out.
+
+## How it works
+
+The agent writes the canvas file. One command fills in the geometry.
+
+```json
+{
+  "layout": "dagre",
+  "nodes": [
+    {"id": "core", "type": "group", "label": "Core Services", "color": "6"},
+    {"id": "gateway", "type": "text", "group": "core",
+     "text": "## API Gateway\n\nRate limiting, routes to services."},
+    {"id": "auth", "type": "text", "group": "core",
+     "text": "## Auth\n\nIssues and verifies JWTs."}
+  ],
+  "edges": [{"fromNode": "gateway", "toNode": "auth", "label": "JWT check"}]
+}
+```
+
+```bash
+canvas build docs/payments.canvas
+```
+
+Ids, sizes, positions, the 20px grid, z-order, group boxes and imported media are
+filled in. Nothing else is.
+
+## Build is a formatter
+
+`canvas build` recomputes every coordinate from scratch. The same input always
+produces a byte-identical file, so:
+
+- there is no add, move or delete - you edit the file and build again
+- there are no `.bak` files, because there is nothing to undo
+- ids come from content, never from a clock, so a rebuild is an empty `git diff`
+- a mistake is one edit away from fixed, instead of permanent
+
+Semantics are yours and are never inferred back from geometry: a node's `group` and
+the canvas's `layout` are read, honoured and preserved. Obsidian keeps them too - it
+captures unrecognised fields into an `unknownData` bag on load and writes them back
+on save, at node, edge and document level - so they survive a round trip through the
+app.
+
+## Nothing is written unless it is right
+
+Build checks twice: once on what you wrote, once on what it produced. Any error and
+the file is left alone.
+
+The source checks catch what Obsidian silently destroys. A node whose `type` it does
+not recognise is never instantiated, and an edge whose endpoints do not both exist is
+never built - neither is written back, so both vanish on the next save. Those are
+errors here, not warnings.
+
+The output checks are build auditing itself: everything numeric and on the grid,
+groups before content, no two cards overlapping, and every node that declares a group
+actually inside it.
+
+## Install
+
+Requires [`uv`](https://docs.astral.sh/uv/). Every script declares its own
+[PEP 723](https://peps.python.org/pep-0723/) metadata, so nothing is installed into a
+system or user Python environment:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh   # if you don't have it
+./deploy.sh
+```
+
+`deploy.sh` copies `skills/canvas/` and `scripts/` into `~/.claude/skills/canvas/` and
+symlinks `~/.local/bin/canvas`. The shim points at the install, so what you deployed is
+what runs. Re-run after editing anything here; it overwrites in place, then smoke-tests
+the installed copy by building a canvas twice and checking the two are identical.
+
+`~/.local/bin` must be on your `PATH`.
+
+## Invoked on request only
+
+The skill carries `disable-model-invocation: true`, so it runs when you type `/canvas`
+and never on its own. Its description stays out of context until then, so it costs
+nothing in a session where you do not ask for a canvas.
+
+The corollary: "diagram this architecture" will not reach it. Type `/canvas`.
+
+## Use
+
+| You say | The agent does |
+|---|---|
+| `/canvas diagram the payments service` | Reads the code, writes a canvas whose cards say what each part does, builds it |
+| `/canvas add redis to docs/payments.canvas` | Edits the file, builds again |
+| `/canvas docs/payments.canvas as a knowledge graph` | Switches `layout`, rebuilds |
+| `/canvas export docs/payments.canvas` | Renders a PNG |
+
+## Commands
+
+```bash
+canvas build  <file.canvas> [--layout ...]   size, position, validate, write
+canvas check  <file.canvas>                  the same checks, writing nothing
+canvas export <file.canvas>                  render to PNG or SVG
+```
+
+A canvas is a path, not a name. There is no canvas directory, no vault detection and
+nothing resolved by search - which is also why there is no `ls`: `ls *.canvas` already
+works.
+
+Layouts: `dagre` (`--direction TB|LR|BT|RL`), `force`, `radial` (`--center`), `grid`
+(`--columns`), `linear` (`--axis`). Groups are laid out hierarchically - members are
+arranged among themselves, the group becomes a box, and the boxes are arranged with
+edges lifted to group level - so zones shape the diagram instead of being drawn around
+it afterwards, and they never overlap.
+
+Every command answers `--help`.
+
+## Export
+
+`canvas export` renders to SVG with zero dependencies: no browser, no Playwright, no
+network. Groups, cards, markdown headings, bullets, edges, arrowheads and edge labels
+all render. PNG shells out to whichever converter you already have (`rsvg-convert`,
+`inkscape`, or ImageMagick). Mermaid nodes export as their source text, since rendering
+Mermaid needs a JS engine.
+
+It prints the output path on stdout and a one-line summary on stderr, so
+`xdg-open $(canvas export docs/arch.canvas)` works.
+
+## Requirements
+
+- [`uv`](https://docs.astral.sh/uv/) - the only hard requirement
+- [Obsidian](https://obsidian.md/) v1.1+ for viewing canvases
+- Optional: `rsvg-convert`, `inkscape`, or ImageMagick for PNG export
+
+## File structure
+
+```
+deploy.sh                        Install to ~/.claude/skills/canvas + the canvas shim
+skills/canvas/SKILL.md           The single skill, /canvas
+skills/canvas/references/        examples, layout behaviour, the JSON Canvas schema
+scripts/canvas.py                The `canvas` entry point: build | check | export
+scripts/canvas_geom.py           Pure: sizing, the five layouts, group nesting
+scripts/canvas_check.py          Pure: the rules, split into errors and warnings
+scripts/canvas_build.py          The only writer
+scripts/canvas_export.py         SVG/PNG export (dependency-free)
+scripts/test_canvas.py           Test suite (repo infra, not installed)
+```
+
+Run the suite from a checkout:
+
+```bash
+uv run --script scripts/test_canvas.py
+```
+
+MIT licensed.
