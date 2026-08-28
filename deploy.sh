@@ -4,15 +4,17 @@
 # stderr; stdout stays empty.
 #
 # Sources (tracked):  <repo>/skills/canvas/   SKILL.md + references/
-#                     <repo>/scripts/         the tools
+#                     <repo>/scripts/         the tools - exactly what ships
 # Dest (install):     ~/.claude/skills/canvas/  SKILL.md, references/, scripts/
 #                     ~/.local/bin/canvas       symlink -> <install>/scripts/canvas.py
 #
 # The shim points at the INSTALL, not the repo: what you deployed is what the agent
 # runs, and the smoke tests below drive that exact copy.
 #
-# test_canvas.py is repo infrastructure and is not installed. It runs from a checkout:
-#     uv run --script scripts/test_canvas.py
+# Repo infrastructure lives in <repo>/dev/ and is never installed, which is why
+# scripts/ needs no exclusions. From a checkout:
+#     uv run --script dev/test_canvas.py
+#     uv run --script dev/run_challenges.py
 #
 # Requires: rsync, uv.
 set -euo pipefail
@@ -38,7 +40,6 @@ rsync -a --delete --exclude='scripts' --exclude='__pycache__/' --exclude='*.py[c
       "$SKILL_SRC/" "$DEST/"
 # 2. the tools.
 rsync -a --delete --delete-excluded --exclude='__pycache__/' --exclude='*.py[cod]' \
-      --exclude='test_canvas.py' \
       "$REPO_DIR/scripts/" "$DEST/scripts/"
 
 # 3. The PATH shim, before the smoke tests - they drive it the way the skill does.
@@ -68,6 +69,12 @@ cp "$SMOKE/smoke.canvas" "$SMOKE/once"
 "$SHIM" build "$SMOKE/smoke.canvas" >/dev/null
 cmp -s "$SMOKE/once" "$SMOKE/smoke.canvas" \
     || { echo "ERROR: rebuilding changed the file - the build is not idempotent." >&2; exit 1; }
+
+# scripts/ ships whole, so a test file put back there would install. dev/ is the place.
+if compgen -G "$DEST/scripts/test_*.py" >/dev/null; then
+    echo "ERROR: a test file installed from scripts/ - repo infra belongs in dev/." >&2
+    exit 1
+fi
 
 [ -f "$DEST/references/canvas-spec.md" ] \
     || { echo "ERROR: references/canvas-spec.md did not install." >&2; exit 1; }

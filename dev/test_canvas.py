@@ -5,9 +5,10 @@
 # ///
 """test_canvas.py - the suite for ax-canvas.
 
-Repo infrastructure: deploy.sh excludes this from the install. Run from a checkout:
+Repo infrastructure, not part of the tool: it lives in dev/, so scripts/ is exactly
+what ships. Run from a checkout:
 
-    uv run --script scripts/test_canvas.py
+    uv run --script dev/test_canvas.py
 
 Every test drives the real scripts the way the skill does, through canvas.py, so a
 pass means the installed tool works and not merely that the modules import.
@@ -20,8 +21,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-SCRIPTS = Path(__file__).resolve().parent
-REPO = SCRIPTS.parent
+REPO = Path(__file__).resolve().parent.parent
+SCRIPTS = REPO / "scripts"
 CANVAS = SCRIPTS / "canvas.py"
 
 PASS = "\033[92mPASS\033[0m"

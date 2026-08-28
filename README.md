@@ -188,13 +188,36 @@ scripts/canvas_geom.py           Pure: sizing, the five layouts, group nesting
 scripts/canvas_check.py          Pure: the rules, split into errors and warnings
 scripts/canvas_build.py          The only writer
 scripts/canvas_export.py         SVG/PNG export (dependency-free)
-scripts/test_canvas.py           Test suite (repo infra, not installed)
+dev/test_canvas.py               The suite
+dev/run_challenges.py            Sweep of real canvases against their goldens
 ```
 
-Run the suite from a checkout:
+`scripts/` is exactly what ships. Repo infrastructure lives in `dev/` and is never
+installed, so `deploy.sh` needs no exclusion list.
+
+## Development
 
 ```bash
-uv run --script scripts/test_canvas.py
+uv run --script dev/test_canvas.py
 ```
+
+The suite drives the scripts through `canvas.py`, the way the skill does, so a pass
+means the tool works rather than that the modules import.
+
+Beyond it there is a corpus of canvases taken from real projects, kept in a separate
+repo alongside this one - a sibling `ax-canvas-challenges/`, or wherever
+`$AX_CANVAS_CHALLENGES` points. Each challenge holds the input, the golden output and
+a note on what it stresses:
+
+```bash
+uv run --script dev/run_challenges.py            # build each one, diff against its golden
+uv run --script dev/run_challenges.py --render   # also write SVGs to look at
+uv run --script dev/run_challenges.py --accept   # re-bless the goldens
+```
+
+Committed goldens are the point of a formatter: change a sizing constant, run with
+`--accept`, and `git diff` in the corpus shows exactly what moved in every real
+diagram. Unit tests say a rule still holds; the corpus says whether the diagrams got
+better or worse.
 
 MIT licensed.
