@@ -1,0 +1,1 @@
+/canvas Help me understand the architecture of this build works. What are the main entities? How are they connected? What input, output they share? Only the code in this dir, not the wider project it plugs into. Write it to pimi.canvas.

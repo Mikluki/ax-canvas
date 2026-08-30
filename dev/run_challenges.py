@@ -191,7 +191,7 @@ def run_one(slug, challenge, out_root, accept, render):
     if missing:
         return "missing media", ["the golden references media the challenge does not hold:", *missing]
 
-    checked = canvas("check", golden)
+    checked = canvas("print", golden)
     if checked.returncode != 0:
         return "check failed", (checked.stderr or checked.stdout).strip().splitlines()[-8:]
 
