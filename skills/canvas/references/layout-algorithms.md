@@ -28,15 +28,19 @@ not fitted around scattered members after the fact.
 ## dagre
 
 Layered flow. Nodes with no incoming edge start at layer 0; every edge pushes its
-target one layer deeper. Cycles are relaxed rather than followed, so a cyclic
-graph still lays out - it just has no meaningful "first" layer.
+target one layer deeper. Back edges are cut before layering - found by a depth-first
+walk in input order, so the same graph always loses the same ones - which is what
+lets "longest path" mean anything on a graph with a feedback loop in it. A cut edge
+is still drawn; it just gets no say in what comes before what.
 
 Within a layer, nodes are ordered by the average position of their predecessors
 (two passes) to reduce crossings, then packed along the cross axis and centred.
 Layers clear the tallest node in the layer before them.
 
-`--direction TB|LR|BT|RL` picks the flow axis. `BT` and `RL` are the same layering
-read from the other end.
+`--direction TB|BT` picks which end the flow starts from; `BT` is the same layering
+read upwards. The axis is always vertical. A horizontal flow has to fit every edge
+label into the channel between two layers, where a vertical one lets the same label
+spread sideways across the gap between columns for nothing.
 
 ## force
 

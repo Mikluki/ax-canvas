@@ -52,8 +52,8 @@ rather than just drawing a box round it.
 }
 ```
 
-Use `--direction LR` when the flow is a pipeline and the names are long; `TB` when
-it is a layered stack.
+The flow runs top to bottom. `--direction BT` is the same layering read from the
+other end, for a diagram that builds upwards from its foundations.
 
 ---
 

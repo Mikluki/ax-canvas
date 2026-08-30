@@ -14,6 +14,7 @@ zones as soon as two members land far apart; this does not.
 """
 
 import math
+import re
 from itertools import combinations
 
 # Obsidian snaps to a 20px grid in the editor. Off-grid nodes visibly jump the
@@ -25,7 +26,9 @@ GRID = 20
 GAP = 60
 
 # Space between layers of a flow. Wider than GAP because edges - and their
-# labels - live in this channel and need room to be legible.
+# labels - live in this channel and need room to be legible. An edge label is
+# drawn horizontally, and a vertical flow lets it spread sideways between the
+# columns, so this is room enough. That is the whole reason the flow is vertical.
 LAYER_GAP = 120
 
 # Padding inside a group box, and the extra top margin its label occupies.
@@ -42,7 +45,13 @@ LINE_H = 24
 TEXT_PAD = 40
 MIN_TEXT_H = 120
 
+# Card width is chosen, not authored, and it is chosen for one reason: at 300px
+# a card is 35 characters across, about half a comfortable reading measure, so a
+# wordy card becomes a tall column of broken lines. The ladder stops at 640
+# because that is 80 characters, the far end of comfortable.
 DEFAULT_TEXT_W = 300
+CARD_WIDTHS = (300, 360, 420, 480, 560, 640)
+
 MERMAID_SIZE = (500, 400)
 MERMAID_LARGE = (640, 520)
 # A mermaid diagram past this many non-blank lines needs the larger box; below
@@ -54,7 +63,12 @@ LINK_SIZE = (400, 120)
 EMPTY_GROUP_SIZE = (400, 240)
 
 ALGORITHMS = ("dagre", "grid", "radial", "linear", "force")
-DIRECTIONS = ("TB", "LR", "BT", "RL")
+
+# Vertical only. A horizontal flow has to fit each edge label into the channel
+# between two layers, where a vertical one lets the same label spread sideways
+# across the gap between columns and costs nothing to make legible. Until the
+# horizontal case is worth the machinery it takes to do properly, it is not here.
+DIRECTIONS = ("TB", "BT")
 
 
 def snap(value):
@@ -65,55 +79,97 @@ def snap(value):
 # ─────────────────────────────────────────── sizing
 
 
-def size_for(node):
+def size_for(node, card_width=None):
     """(width, height) for a node, from its content.
 
-    Width is a layout choice, so an explicit one is honoured and the rest is
-    derived from it. The height of a markdown card is not a choice: it is a
-    function of the text at that width, and it is recomputed on every build.
+    Nothing here reads a stored width or height. Build writes its own output
+    back into the file, so a stored size is almost always the last build's
+    derived value rather than something anyone decided; honouring it would mean
+    editing a card's text never resized the card, and the text would quietly
+    clip. That breaks the one workflow the whole design rests on, since editing
+    and rebuilding is how anything changes here.
 
-    That asymmetry is deliberate. Build writes its own output back into the
-    file, so a stored height is almost always the last build's derived value
-    rather than something an author decided. Honouring it would mean editing a
-    card's text never resized the card, and the text would quietly clip - which
-    breaks the one workflow the whole design rests on, since editing and
-    rebuilding is how anything changes here.
-
-    Two kinds keep a stored height, because it is not recoverable from the
-    text: an image's height came from measuring the image, and a mermaid box is
-    a judgement the line-count heuristic cannot make for you.
+    The single exception is a file node, whose size came from measuring the
+    image. That is a fact about something outside the canvas, and it is not
+    recoverable from anything in it.
     """
     kind = node.get("type")
-    w = node.get("width")
-    h = node.get("height")
 
     if kind == "text":
         text = node.get("text") or ""
-        if text.lstrip().startswith("```mermaid"):
-            body = [ln for ln in text.split("\n") if ln.strip()]
-            dw, dh = MERMAID_LARGE if len(body) >= MERMAID_DENSE_LINES else MERMAID_SIZE
-            return snap(w or dw), snap(h or dh)
-        width = snap(w or DEFAULT_TEXT_W)
+        fence = mermaid_block(text)
+        if fence is not None:
+            return _mermaid_size(text, fence)
+        width = snap(card_width or DEFAULT_TEXT_W)
         return width, snap(text_height(text, width))
-    if kind == "file":
-        dw, dh = PDF_SIZE if str(node.get("file", "")).lower().endswith(".pdf") else FILE_SIZE
-    elif kind == "link":
-        dw, dh = LINK_SIZE
-    elif kind == "group":
-        dw, dh = EMPTY_GROUP_SIZE
-    else:
-        dw, dh = DEFAULT_TEXT_W, MIN_TEXT_H
 
-    return snap(w or dw), snap(h or dh)
+    if kind == "file":
+        w, h = node.get("width"), node.get("height")
+        dw, dh = PDF_SIZE if str(node.get("file", "")).lower().endswith(".pdf") else FILE_SIZE
+        return snap(w or dw), snap(h or dh)
+    if kind == "link":
+        return LINK_SIZE
+    if kind == "group":
+        return EMPTY_GROUP_SIZE
+    return DEFAULT_TEXT_W, MIN_TEXT_H
+
+
+# A mermaid card is found by its fence, wherever the fence sits. Requiring the
+# text to *start* with it made the branch unreachable in practice: a card
+# normally leads with a heading, and every such card was sized as prose.
+MERMAID_FENCE = re.compile(r"^[ \t]*```mermaid[ \t]*$\n(.*?)^[ \t]*```[ \t]*$",
+                           re.S | re.M)
+
+
+def mermaid_block(text):
+    """The body of the first mermaid fence in `text`, or None."""
+    match = MERMAID_FENCE.search(text or "")
+    return match.group(1) if match else None
+
+
+def _mermaid_size(text, fence):
+    """A box for the diagram, plus room for whatever prose surrounds it."""
+    body = [line for line in fence.split("\n") if line.strip()]
+    dw, dh = MERMAID_LARGE if len(body) >= MERMAID_DENSE_LINES else MERMAID_SIZE
+    longest = max((len(line) for line in body), default=0)
+    width = max(dw, snap(longest * CHAR_W + TEXT_PAD))
+    prose = MERMAID_FENCE.sub("", text or "").strip()
+    extra = wrapped_lines(prose, width) * LINE_H if prose else 0
+    return snap(width), snap(dh + extra)
+
+
+def fit_width(nodes):
+    """The card width for this canvas: the narrowest that is not a column.
+
+    A card taller than it is wide is a column of text rather than a card, and at
+    the narrowest rung that column is 35 characters across. So walk the ladder
+    until a typical card is at least as wide as it is tall, and stop there - a
+    canvas of one-line cards never wraps at all and keeps the smallest rung.
+
+    The median, not the maximum: one unusually long card should not widen every
+    other one. Nothing about the canvas as a whole is consulted, because nothing
+    about it changes how a card reads.
+    """
+    cards = [node.get("text") or "" for node in nodes
+             if node.get("type") == "text" and mermaid_block(node.get("text") or "") is None]
+    if not cards:
+        return DEFAULT_TEXT_W
+    for width in CARD_WIDTHS:
+        heights = sorted(text_height(text, width) for text in cards)
+        if heights[len(heights) // 2] <= width:
+            return width
+    return CARD_WIDTHS[-1]
+
+
+def wrapped_lines(text, width):
+    """How many rendered lines a markdown string takes at this width."""
+    per_line = max(int((width - TEXT_PAD) / CHAR_W), 12)
+    return sum(max(1, -(-len(raw) // per_line)) for raw in (text or "").split("\n"))
 
 
 def text_height(text, width):
     """Height of a markdown card: wrapped lines x line height, plus padding."""
-    per_line = max(int((width - TEXT_PAD) / CHAR_W), 12)
-    lines = 0
-    for raw in (text or "").split("\n"):
-        lines += max(1, -(-len(raw) // per_line))
-    return max(snap(lines * LINE_H + TEXT_PAD), MIN_TEXT_H)
+    return max(snap(wrapped_lines(text, width) * LINE_H + TEXT_PAD), MIN_TEXT_H)
 
 
 # ─────────────────────────────────────────── layout primitives
@@ -152,18 +208,49 @@ def _layout_grid(items, _edges, opts):
 
 
 def _layers(ids, edges):
-    """Longest-path layering. Back edges in a cycle are relaxed, not followed."""
-    incoming = {i: 0 for i in ids}
+    """Longest-path layering over the DAG left once back edges are removed.
+
+    Relaxing until nothing changes is only meaningful on a DAG. A feedback loop
+    is normal in an architecture diagram, and on a cycle the old bound - one
+    pass per node - let depth run up with the number of passes rather than the
+    number of nodes: five boxes in a loop came out as twenty-six layers. Cutting
+    the back edges first makes depth mean what it says, and a cut edge is still
+    drawn, it just does not get a say in what comes before what.
+    """
     idset = set(ids)
-    clean = [(a, b) for a, b in edges if a in idset and b in idset and a != b]
-    for _, b in clean:
-        incoming[b] += 1
-    layer = {i: 0 for i in ids}
-    # Bounded relaxation: a DAG settles in at most len(ids) passes, and a cycle
-    # stops there instead of spinning.
+    out = {i: [] for i in ids}
+    for a, b in edges:
+        if a in idset and b in idset and a != b:
+            out[a].append(b)
+
+    # Iterative DFS in input order, so the same graph always loses the same
+    # edges. An edge into a node still on the stack closes a cycle.
+    WHITE, GREY, BLACK = 0, 1, 2
+    state = dict.fromkeys(ids, WHITE)
+    back = set()
+    for root in ids:
+        if state[root] != WHITE:
+            continue
+        state[root] = GREY
+        stack = [(root, iter(out[root]))]
+        while stack:
+            node, children = stack[-1]
+            nxt = next(children, None)
+            if nxt is None:
+                state[node] = BLACK
+                stack.pop()
+            elif state[nxt] == GREY:
+                back.add((node, nxt))
+            elif state[nxt] == WHITE:
+                state[nxt] = GREY
+                stack.append((nxt, iter(out[nxt])))
+
+    forward = [(a, b) for a, b in edges
+               if a in idset and b in idset and a != b and (a, b) not in back]
+    layer = dict.fromkeys(ids, 0)
     for _ in range(len(ids)):
         changed = False
-        for a, b in clean:
+        for a, b in forward:
             if layer[b] < layer[a] + 1:
                 layer[b] = layer[a] + 1
                 changed = True
@@ -212,11 +299,15 @@ def _layout_dagre(items, edges, opts):
     def across(i):
         return box[i][0] if vertical else box[i][1]
 
-    # Depth offsets: each layer clears the tallest (or widest) node in the one before.
+    # Depth offsets: each layer clears the tallest (or widest) node in the one
+    # before, plus the channel its edges and their labels live in.
     offsets, run = {}, 0.0
-    for depth in sorted(by_layer):
+    depths = sorted(by_layer)
+    for n, depth in enumerate(depths):
         offsets[depth] = run
-        run += max(along(i) for i in by_layer[depth]) + LAYER_GAP
+        run += max(along(i) for i in by_layer[depth])
+        if n + 1 < len(depths):
+            run += LAYER_GAP
 
     pos = {}
     for depth, row in by_layer.items():
@@ -458,15 +549,20 @@ def arrange(nodes, edges, algorithm, opts=None):
     Membership comes from each node's declared "group", never from where the
     node happens to sit. Geometry follows the declaration; the declaration is
     never inferred back from geometry.
+
+    Card width is chosen here rather than authored, and it is settled before
+    anything is placed: how a card reads is a property of its text, not of where
+    the layout ends up putting it.
     """
     opts = dict(opts or {})
     problems = []
+    card_width = fit_width(nodes)
 
     groups = [n for n in nodes if n.get("type") == "group"]
     content = [n for n in nodes if n.get("type") != "group"]
 
     for node in content:
-        node["width"], node["height"] = size_for(node)
+        node["width"], node["height"] = size_for(node, card_width)
 
     group_ids = {g["id"] for g in groups}
     members = {g["id"]: [] for g in groups}
@@ -478,7 +574,7 @@ def arrange(nodes, edges, algorithm, opts=None):
         else:
             loose.append(node)
 
-    pairs = [(e.get("fromNode"), e.get("toNode")) for e in edges]
+    pairs = [(e.get("fromNode"), e.get("toNode")) for e in edges if isinstance(e, dict)]
 
     # 1. Lay out each group's members among themselves, then size the group box.
     local = {}

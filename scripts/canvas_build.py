@@ -16,6 +16,12 @@ Geometry is derived, so it is safe to throw away. Semantics are not: a node's
 
 Nothing is written unless both checks pass. A half-built canvas is worse than a
 failed build, because Obsidian will happily open it.
+
+On success it prints the map - every id, the zone it is in, its first line, every
+edge, and the boxes the layout produced. That is the return path of the loop: what
+the agent would otherwise have to open the file to work out. `canvas print` is this
+same map with the write skipped, and `canvas print <file> <id>...` gives the full text
+of the nodes you name.
 """
 
 import argparse
@@ -30,6 +36,27 @@ import canvas_check
 import canvas_geom as geom
 
 DEFAULT_LAYOUT = "dagre"
+
+# The knobs that shape a layout, and the algorithm each one belongs to. Every
+# one of these lives in the canvas file, not on the command line: a flag sets it
+# and is recorded, exactly as --layout is, so the next build reproduces the same
+# geometry without being told again. A flag that only took effect for one run
+# would write its result to disk and leave nothing behind saying why.
+KNOBS = {
+    "direction": "dagre",
+    "columns": "grid",
+    "axis": "linear",
+    "center": "radial",
+    "iterations": "force",
+}
+
+# What the engine does when a knob is unset. Shown in the map so the effective
+# value is always visible, but never written to the file: materialising a
+# default would pin it, and an auto-chosen column count is not a decision.
+KNOB_DEFAULTS = {
+    "direction": "TB", "columns": "auto", "axis": "horizontal",
+    "center": "auto", "iterations": 100,
+}
 # Where "src" media is copied to, beside the canvas. A relative path keeps the
 # canvas readable on its own; Obsidian resolves file nodes against the vault
 # root, so this only renders in-app when the canvas lives inside one.
@@ -174,7 +201,157 @@ def normalise_colours(data):
             item["color"] = str(item["color"])
 
 
-def build(canvas_path, algorithm=None, opts=None, keep_positions=False, dry_run=False):
+def first_line(node):
+    """The line that identifies a node in a list of them - the heading you wrote."""
+    if node.get("type") == "group":
+        line = node.get("label") or ""
+    elif isinstance(node.get("text"), str):
+        line = next((l.strip() for l in node["text"].splitlines() if l.strip()), "")
+    else:
+        line = str(node.get("file") or node.get("url") or "")
+    return line[:57] + "..." if len(line) > 60 else line
+
+
+def columns(rows):
+    """Left-aligned columns with the last field free, so a label can run long."""
+    if not rows:
+        return []
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]) - 1)]
+    return ["  " + "  ".join(cell.ljust(w) for cell, w in zip(row, widths)) + "  " + row[-1]
+            for row in rows]
+
+
+def describe(data, canvas_path, built=True):
+    """The map: every id, the zone it is in, what it says, and every edge.
+
+    This is the whole return path of the loop, and the reason there is nothing to
+    go and fetch afterwards. Positions are here to say what the layout did, never
+    to decide anything - a node's zone is its "group" field, printed beside it.
+
+    Counts come last because they are the least of it: their job is to catch an
+    edit that deleted more than it meant to.
+    """
+    nodes, edges = data.get("nodes", []), data.get("edges", [])
+    zones = [n for n in nodes if n.get("type") == "group"]
+    content = [n for n in nodes if n.get("type") != "group"]
+
+    layout = data.get("layout", DEFAULT_LAYOUT)
+    head = f"{canvas_path}  {layout}"
+    knob = effective_knob(data, layout)
+    if knob is not None:
+        head += f" {knob}"
+    if not built:
+        head += "  no geometry yet - run canvas build"
+    elif nodes:
+        span = lambda axis, size: (min(n.get(axis, 0) for n in nodes),
+                                   max(n.get(axis, 0) + n.get(size, 0) for n in nodes))
+        (left, right), (top, bottom) = span("x", "width"), span("y", "height")
+        head += f"  extent {int(right - left)}x{int(bottom - top)}"
+    out = [head]
+
+    if zones:
+        members = {}
+        for node in content:
+            members[node.get("group")] = members.get(node.get("group"), 0) + 1
+        out += ["", "ZONES"] + columns([
+            (str(z.get("id")),
+             *((f'x={int(z.get("x", 0))}', f'y={int(z.get("y", 0))}',
+                f'{int(z.get("width", 0))}x{int(z.get("height", 0))}') if built else ()),
+             str(members.get(z.get("id"), 0)), f'"{first_line(z)}"')
+            for z in zones])
+
+    if content:
+        out += ["", "NODES"] + columns([
+            (str(n.get("id")), str(n.get("group") or "-"),
+             *((f'{int(n.get("width", 0))}x{int(n.get("height", 0))}',) if built else ()),
+             f'{len(n["text"])}ch' if isinstance(n.get("text"), str) else "-",
+             f'"{first_line(n)}"')
+            for n in content])
+
+    if edges:
+        out += ["", "EDGES"] + columns([
+            (str(e.get("fromNode")), "->", str(e.get("toNode")),
+             f'"{e["label"]}"' if e.get("label") else "-")
+            for e in edges if isinstance(e, dict)])
+
+    out += ["", f"{len(content)} nodes, {len(edges)} edges, {len(zones)} zones"]
+    return "\n".join(out)
+
+
+def show_text(data, ids, raw=False):
+    """The full text of named nodes - the other half of the map.
+
+    The map says what a card is; this says what it says. Named rather than dumped
+    whole because the ids come from the map you just read, and every card at once is
+    more text than a decision needs.
+
+    `raw` drops the headings and emits one node's text alone, so that
+    `canvas print f id --raw | canvas set-text f id` is the identity.
+    """
+    by_id = {str(n.get("id")): n for n in data.get("nodes", []) if isinstance(n, dict)}
+    shown, missing = [], []
+    for ident in ids:
+        node = by_id.get(ident)
+        if node is None:
+            missing.append(ident)
+            continue
+        body = node["text"] if isinstance(node.get("text"), str) else str(
+            node.get("label") or node.get("file") or node.get("url") or "")
+        shown.append(body if raw else
+                     f"=== {ident}  {node.get('group') or '-'}  {len(body)}ch\n{body}")
+    return ("\n" if raw else "\n\n").join(shown), missing
+
+
+def is_built(data):
+    """Whether every node carries the geometry a build puts there."""
+    return all(isinstance(node.get(field), (int, float))
+               for node in data.get("nodes", []) if isinstance(node, dict)
+               for field in ("x", "y", "width", "height"))
+
+
+def effective_knob(data, layout):
+    """The knob that shapes this algorithm, and the value in force for it."""
+    for knob, owner in KNOBS.items():
+        if owner == layout:
+            return data.get(knob, KNOB_DEFAULTS[knob])
+    return None
+
+
+def resolve_knobs(data, flags):
+    """Flag beats file beats engine default. Only explicit values come back.
+
+    An unset knob stays unset, so the engine keeps the right to choose. That is
+    the same reason a derived width is not written back as if it were authored.
+    """
+    out = {}
+    for knob in KNOBS:
+        value = flags.get(knob)
+        if value is None:
+            value = data.get(knob)
+        if value is not None:
+            out[knob] = value
+    return out
+
+
+def order_keys(data):
+    """Shape controls first, then the content.
+
+    Put `layout` and its knobs where a reader looks for them rather than after a
+    thousand lines of nodes, and keep the order fixed so a rebuild is not a diff.
+    """
+    out = {}
+    for key in ["layout", *KNOBS]:
+        if key in data:
+            out[key] = data[key]
+    for key in ("nodes", "edges"):
+        if key in data:
+            out[key] = data[key]
+    for key, value in data.items():
+        out.setdefault(key, value)
+    return out
+
+
+def build(canvas_path, algorithm=None, flags=None, keep_positions=False):
     """Build a canvas in place. Returns (report, errors, warnings)."""
     data = load(canvas_path)
     if not isinstance(data, dict):
@@ -195,17 +372,21 @@ def build(canvas_path, algorithm=None, opts=None, keep_positions=False, dry_run=
         return None, [f"unknown layout '{layout}'; use one of "
                       f"{', '.join(geom.ALGORITHMS)}"], warnings
     data["layout"] = layout
+    knobs = resolve_knobs(data, flags or {})
+    data.update(knobs)
 
     nodes = data["nodes"]
     placed = all(isinstance(n.get("x"), (int, float))
                  and isinstance(n.get("y"), (int, float)) for n in nodes)
     if keep_positions and placed:
         for node in nodes:
-            node["width"], node["height"] = geom.size_for(node)
+            # The stored width is the last build's fitted choice, and keeping
+            # positions means keeping that with them: re-fitting would resize
+            # every card under a layout that is no longer allowed to move.
+            node["width"], node["height"] = geom.size_for(node, node.get("width"))
             node["x"], node["y"] = geom.snap(node["x"]), geom.snap(node["y"])
     else:
-        problems = geom.arrange(nodes, data["edges"], layout,
-                                {k: v for k, v in (opts or {}).items() if v is not None})
+        problems = geom.arrange(nodes, data["edges"], layout, knobs)
         if problems:
             return None, problems, warnings
 
@@ -217,49 +398,93 @@ def build(canvas_path, algorithm=None, opts=None, keep_positions=False, dry_run=
     if built_errors:
         return None, built_errors, warnings + built_warnings
 
-    if not dry_run:
-        canvas_path.write_text(
-            json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    data = order_keys(data)
+    canvas_path.write_text(
+        json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
-    zones = sum(1 for n in data["nodes"] if n.get("type") == "group")
-    report = {
-        "path": str(canvas_path),
-        "nodes": len(data["nodes"]) - zones,
-        "edges": len(data["edges"]),
-        "zones": zones,
-        "layout": layout,
-        "dry_run": dry_run,
-    }
-    return report, [], warnings + built_warnings
+    return describe(data, canvas_path), [], warnings + built_warnings
+
+
+def show(args):
+    """`canvas print`: report what is in the file. Returns an exit code.
+
+    A read, and only a read. This used to be a build with the write suppressed,
+    which meant it re-ran the layout and reported geometry that was not in the
+    file: printing an LR canvas with no flag answered in TB, and the extent it
+    named belonged to a canvas nobody had. What the map says is now what
+    Obsidian will open.
+    """
+    try:
+        data = load(args.canvas)
+    except ValueError as e:
+        print(f"canvas print: {e}", file=sys.stderr)
+        return 1
+
+    ids = list(args.ids)
+    if args.all:
+        ids = [str(node.get("id")) for node in data.get("nodes", [])
+               if isinstance(node, dict) and node.get("type") != "group"]
+    if args.raw and len(ids) != 1:
+        print("canvas print: --raw shows one node; name exactly one id", file=sys.stderr)
+        return 1
+
+    if not ids:
+        print(describe(data, args.canvas, built=is_built(data)))
+        return 0
+
+    shown, missing = show_text(data, ids, raw=args.raw)
+    if shown:
+        print(shown)
+    for ident in missing:
+        print(f"canvas print: no node '{ident}' on this canvas", file=sys.stderr)
+    return 1 if missing else 0
 
 
 def main():
+    # canvas.py dispatches both verbs here, so the parser introduces itself as
+    # whichever one is running. An agent reading `canvas print --help` should
+    # find print's flags, not build's.
+    printing = "--dry-run" in sys.argv
     p = argparse.ArgumentParser(
-        prog="canvas build",
-        description="Size, position and validate a canvas, then write it back")
+        prog="canvas print" if printing else "canvas build",
+        description=("Report what is on a canvas. Never lays out, never writes."
+                     if printing else
+                     "Size, position and validate a canvas, then write it back"))
     p.add_argument("canvas", type=Path, help="path to the .canvas file")
+
+    if printing:
+        p.add_argument("ids", nargs="*", help="node ids to show in full")
+        p.add_argument("--all", action="store_true",
+                       help="the full text of every node")
+        p.add_argument("--raw", action="store_true",
+                       help="one node's text alone, to pipe into canvas set-text")
+        p.add_argument("--dry-run", action="store_true", help=argparse.SUPPRESS)
+        sys.exit(show(p.parse_args()))
+
+    p.add_argument("ids", nargs="*", help=argparse.SUPPRESS)
     p.add_argument("--layout", choices=geom.ALGORITHMS,
                    help="override the canvas's own 'layout', and record it")
     p.add_argument("--direction", choices=geom.DIRECTIONS,
-                   help="flow direction for dagre (default TB)")
-    p.add_argument("--columns", type=int, help="columns for grid")
+                   help="flow direction for dagre, and record it (default TB)")
+    p.add_argument("--columns", type=int, help="columns for grid, and record it")
     p.add_argument("--axis", choices=["horizontal", "vertical"],
-                   help="axis for linear (default horizontal)")
-    p.add_argument("--center", help="centre node id for radial (default: most connected)")
-    p.add_argument("--iterations", type=int, help="iterations for force (default 100)")
+                   help="axis for linear, and record it (default horizontal)")
+    p.add_argument("--center", help="centre node id for radial, and record it")
+    p.add_argument("--iterations", type=int,
+                   help="iterations for force, and record it (default 100)")
     p.add_argument("--keep-positions", action="store_true",
                    help="keep existing x/y instead of laying out")
-    p.add_argument("--dry-run", action="store_true", help="report without writing")
     args = p.parse_args()
 
-    opts = {
-        "direction": args.direction, "columns": args.columns, "axis": args.axis,
-        "center": args.center, "iterations": args.iterations,
-    }
+    if args.ids:
+        print("canvas build: node ids are for `canvas print`", file=sys.stderr)
+        sys.exit(1)
+
+    flags = {knob: getattr(args, knob) for knob in KNOBS}
 
     try:
         report, errors, warnings = build(
-            args.canvas, args.layout, opts, args.keep_positions, args.dry_run)
+            args.canvas, args.layout, flags, args.keep_positions)
     except ValueError as e:
         print(f"canvas build: {e}", file=sys.stderr)
         sys.exit(1)
@@ -273,9 +498,7 @@ def main():
             print(f"  - {error}", file=sys.stderr)
         sys.exit(1)
 
-    verb = "would build" if report["dry_run"] else "built"
-    print(f"{verb} {report['path']}: {report['nodes']} nodes, {report['edges']} edges, "
-          f"{report['zones']} zones, {report['layout']}")
+    print(report)
     sys.exit(0)
 
 

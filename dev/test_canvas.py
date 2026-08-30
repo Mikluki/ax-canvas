@@ -39,10 +39,19 @@ def check(name, condition, detail=""):
         print(f"  [{FAIL}] {name}" + (f"\n         {detail}" if detail else ""))
 
 
-def run(*args):
+def run(*args, stdin=None):
     proc = subprocess.run(["uv", "run", "--script", str(CANVAS), *map(str, args)],
-                          capture_output=True, text=True, timeout=180)
+                          input=stdin, capture_output=True, text=True, timeout=180)
     return proc.returncode, proc.stdout, proc.stderr
+
+
+def extent(data):
+    nodes = data["nodes"]
+    if not nodes:
+        return 0, 0
+    wide = (max(n["x"] + n["width"] for n in nodes) - min(n["x"] for n in nodes))
+    tall = (max(n["y"] + n["height"] for n in nodes) - min(n["y"] for n in nodes))
+    return int(wide), int(tall)
 
 
 def write(path, data):
@@ -94,6 +103,10 @@ def main():
         test_errors(tmp)
         test_media(tmp)
         test_flags(tmp)
+        test_knobs(tmp)
+        test_set_text(tmp)
+        test_shape(tmp)
+        test_cycles(tmp)
         test_examples(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -182,16 +195,20 @@ def test_resizing(tmp):
     check("a shorter text shrinks it back",
           json.loads(path.read_text())["nodes"][0]["height"] == first)
 
-    # Width is a layout choice and survives; height follows from it.
+    # Width is the engine's, not the author's. Build writes its own width back
+    # into the file, so honouring a stored one means honouring the last build's
+    # output - and it costs the engine its only lever on the shape of a canvas.
     data = json.loads(path.read_text())
     data["nodes"][0]["width"] = 600
     data["nodes"][0]["text"] = long
     write(path, data)
     run("build", path)
     wide = json.loads(path.read_text())["nodes"][0]
-    check("an explicit width is honoured", wide["width"] == 600, f'{wide["width"]}')
-    check("a wider card needs less height", wide["height"] < grown["height"],
-          f'{wide["height"]} vs {grown["height"]} at width 300')
+    check("a stored width is re-derived, not honoured", wide["width"] == 300,
+          f'{wide["width"]}')
+    check("the re-derived card still fits its text",
+          wide["height"] == grown["height"],
+          f'{wide["height"]} vs {grown["height"]}')
 
     # An image's height came from measuring the file, so it is not re-derived.
     from PIL import Image
@@ -207,14 +224,24 @@ def test_resizing(tmp):
           (measured["width"], measured["height"]) == (again["width"], again["height"]),
           f'{measured["width"]}x{measured["height"]} -> {again["width"]}x{again["height"]}')
 
-    # A mermaid box is a judgement the heuristic cannot make, so it is kept.
+    # A mermaid card is found by its fence wherever the fence sits. Requiring
+    # the text to *start* with it made the branch unreachable in practice: a card
+    # leads with a heading, and every such card was sized as prose in a column.
+    fence = "```mermaid\nflowchart LR\n  A[One] --> B[Two]\n  B --> C[Three]\n```"
     path = write(tmp / "mer.canvas", {"nodes": [
-        {"id": "m", "type": "text", "width": 800, "height": 700,
-         "text": "```mermaid\ngraph LR\n  A --> B\n```"}], "edges": []})
+        {"id": "bare", "type": "text", "text": fence},
+        {"id": "titled", "type": "text", "text": f"## The loop\n\n{fence}"}],
+        "edges": []})
     run("build", path)
-    mer = json.loads(path.read_text())["nodes"][0]
-    check("an explicit mermaid box is kept",
-          (mer["width"], mer["height"]) == (800, 700), f'{mer["width"]}x{mer["height"]}')
+    box = {n["id"]: n for n in json.loads(path.read_text())["nodes"]}
+    check("a bare mermaid card gets a diagram box", box["bare"]["width"] >= 500,
+          f'{box["bare"]["width"]}')
+    check("a heading above the fence does not turn it back into prose",
+          box["titled"]["width"] == box["bare"]["width"],
+          f'{box["titled"]["width"]} vs {box["bare"]["width"]}')
+    check("prose around the fence adds height",
+          box["titled"]["height"] > box["bare"]["height"],
+          f'{box["titled"]["height"]} vs {box["bare"]["height"]}')
 
 
 def test_semantics(tmp):
@@ -333,19 +360,35 @@ def test_flags(tmp):
     path = write(tmp / "flags.canvas", sample("dagre", zones=False))
     run("build", path)
     before = path.read_text()
-    code, out, err = run("check", path)
-    check("check reports without writing", code == 0 and path.read_text() == before, err.strip())
-    check("check says it would build", "would build" in out, out.strip())
+    code, out, err = run("print", path)
+    check("print reports without writing", code == 0 and path.read_text() == before, err.strip())
+    check("the map names the effective direction", " dagre TB " in out,
+          out.split("\n")[0])
+    ids = [n["id"] for n in json.loads(before)["nodes"]]
+    check("the map names every node", all(f"\n  {i} " in out for i in ids), out.strip()[:200])
+    check("the map lists the edges", "EDGES" in out and "->" in out, out.strip()[:200])
+
+    node = json.loads(before)["nodes"][0]
+    code, out, err = run("print", path, node["id"])
+    check("print <id> gives the whole text", code == 0 and node["text"] in out, out.strip()[:120])
+    check("print <id> heads it with the id", out.startswith(f"=== {node['id']}"), out.strip()[:80])
+    code, out, err = run("print", path, "no-such-node")
+    check("print names an id that is not there", code != 0 and "no node" in err, err.strip()[:120])
+    code, out, err = run("build", path, node["id"])
+    check("build refuses node ids", code != 0 and "canvas print" in err, err.strip()[:120])
 
     code, out, err = run("build", path, "--layout", "grid")
     check("--layout overrides and is recorded",
           code == 0 and json.loads(path.read_text())["layout"] == "grid", err.strip())
 
-    for direction in ("TB", "LR", "BT", "RL"):
+    for direction in ("TB", "BT"):
         path = write(tmp / f"dir-{direction}.canvas", sample("dagre", zones=False))
         code, out, err = run("build", path, "--direction", direction)
         check(f"--direction {direction}", code == 0 and not overlapping(json.loads(path.read_text())),
               err.strip())
+
+    code, out, err = run("build", path, "--direction", "LR")
+    check("a horizontal flow is not offered", code != 0, out.strip()[:80])
 
     path = write(tmp / "cols.canvas", sample("grid", zones=False))
     code, out, err = run("build", path, "--columns", "2")
@@ -364,6 +407,183 @@ def test_flags(tmp):
     path = write(tmp / "empty.canvas", {"nodes": [], "edges": []})
     code, out, err = run("build", path)
     check("an empty canvas is not an error", code == 0, err.strip())
+
+
+def test_knobs(tmp):
+    section("LAYOUT KNOBS LIVE IN THE FILE")
+    # A knob is recorded exactly as --layout is. A flag that only took effect for
+    # one run would write its geometry to disk and leave nothing behind saying
+    # why, and the next build would quietly undo it.
+    path = write(tmp / "knob.canvas", sample("dagre", zones=False))
+    run("build", path, "--direction", "BT")
+    check("--direction is recorded in the file",
+          json.loads(path.read_text()).get("direction") == "BT")
+    before = path.read_text()
+    run("build", path)
+    check("a rebuild with no flag keeps the recorded direction",
+          path.read_text() == before)
+    run("build", path, "--direction", "TB")
+    check("a later flag overrides and is recorded",
+          json.loads(path.read_text()).get("direction") == "TB")
+    keys = list(json.loads(path.read_text()))
+    check("an unset knob is not materialised", "columns" not in keys, str(keys))
+    check("the shape controls sit above the content",
+          keys[:2] == ["layout", "direction"], str(keys))
+
+    code, out, err = run("build", path, "--direction", "sideways")
+    check("an unknown direction is refused at the flag", code != 0, out.strip()[:80])
+    data = json.loads(path.read_text())
+    data["direction"] = "sideways"
+    write(path, data)
+    code, out, err = run("build", path)
+    check("an unknown direction in the file is an error",
+          code != 0 and "direction" in err, err.strip()[:120])
+
+    # print is a read. It used to be a build with the write suppressed, so it
+    # re-ran the layout and answered in TB whatever the file was built with.
+    path = write(tmp / "readback.canvas", sample("dagre", zones=False))
+    run("build", path, "--direction", "BT")
+    wide, tall = extent(json.loads(path.read_text()))
+    code, out, err = run("print", path)
+    check("print reports the geometry that is on disk",
+          f"extent {wide}x{tall}" in out, out.split("\n")[0])
+    check("print reports the recorded direction", " dagre BT " in out,
+          out.split("\n")[0])
+
+    path = write(tmp / "unbuilt.canvas", sample("dagre", zones=False))
+    code, out, err = run("print", path)
+    check("print says so when there is no geometry yet",
+          code == 0 and "no geometry yet" in out, out.split("\n")[0])
+
+
+def test_set_text(tmp):
+    section("SET-TEXT")
+    # print hands a card's text over decoded; the file holds that same string
+    # JSON-escaped on one line. That gap is the whole reason this verb exists -
+    # text is the only field on a canvas that Edit cannot match - and the round
+    # trip below is the property that says the two halves agree.
+    body = ('## Auth\n\nIssues and verifies JWTs.\n\n'
+            'Quotes: "rotate", a backslash \\, and a `code span`.\n- one\n- two\n')
+    path = write(tmp / "set.canvas", {"nodes": [
+        {"id": "z", "type": "group", "label": "Core"},
+        {"id": "auth", "type": "text", "group": "z", "text": "## Auth"},
+        {"id": "db", "type": "text", "group": "z", "text": "## Postgres"}],
+        "edges": []})
+    run("build", path)
+
+    code, out, err = run("set-text", path, "auth", stdin=body)
+    check("set-text writes the node", code == 0, err.strip()[:140])
+    check("set-text names the size change", "->" in out and "ch" in out, out.strip())
+    check("set-text says the geometry is stale", "canvas build" in out, out.strip())
+    stored = json.loads(path.read_text())["nodes"]
+    auth = [n for n in stored if n["id"] == "auth"][0]
+    check("the text arrives exactly, trailing newline dropped",
+          auth["text"] == body.rstrip("\n"), repr(auth["text"][-40:]))
+    check("set-text leaves the other cards alone",
+          [n for n in stored if n["id"] == "db"][0]["text"] == "## Postgres")
+
+    code, raw, err = run("print", path, "auth", "--raw")
+    check("print --raw gives the text alone", raw.rstrip("\n") == auth["text"],
+          repr(raw[:60]))
+    run("set-text", path, "auth", stdin=raw)
+    check("print --raw | set-text is the identity",
+          json.loads(path.read_text())["nodes"] == stored)
+
+    run("build", path)
+    rebuilt = [n for n in json.loads(path.read_text())["nodes"] if n["id"] == "auth"][0]
+    check("the next build resizes the card", rebuilt["height"] > 120,
+          f'{rebuilt["height"]}')
+
+    code, out, err = run("set-text", path, "nope", stdin="x")
+    check("set-text names an id that is not there",
+          code != 0 and "no node" in err, err.strip()[:140])
+    code, out, err = run("set-text", path, "z", stdin="x")
+    check("set-text refuses a group and points at Edit",
+          code != 0 and "Edit" in err, err.strip()[:160])
+
+    # Build rejects a duplicate id, but only after set-text has already written
+    # over one of the two cards that share it.
+    data = json.loads(path.read_text())
+    data["nodes"].append(dict(data["nodes"][-1], text="## Also db"))
+    write(path, data)
+    code, out, err = run("set-text", path, "db", stdin="clobbered")
+    check("set-text refuses an ambiguous id",
+          code != 0 and "id 'db'" in err, err.strip()[:160])
+    check("set-text wrote nothing when it refused",
+          "clobbered" not in path.read_text())
+    data = json.loads(path.read_text())
+    data["nodes"] = [n for n in data["nodes"] if n.get("text") != "## Also db"]
+    write(path, data)
+
+    code, out, err = run("print", path, "--all")
+    check("print --all gives every card's text",
+          code == 0 and "## Postgres" in out and "Issues and verifies" in out,
+          out.strip()[:140])
+
+
+def test_shape(tmp):
+    section("CARD WIDTH FOLLOWS THE TEXT")
+    # At the narrowest rung a card is 35 characters across, so a wordy one turns
+    # into a tall column of broken lines. The ladder is walked until a typical
+    # card is at least as wide as it is tall, and no further.
+    para = ("This component owns a slice of the system and explains itself at "
+            "some length, because a card that carries only a name is a label "
+            "and not a diagram. It keeps going for a few more clauses, the way "
+            "a real architecture card does when it says what a thing is for, "
+            "what it owns, and what it hands on to whatever comes next.")
+    path = write(tmp / "wordy.canvas", {"layout": "dagre", "nodes": [
+        {"id": f"n{i}", "type": "text", "text": f"## Step {i}\n\n{para}"}
+        for i in range(8)],
+        "edges": [{"fromNode": f"n{i}", "toNode": f"n{i + 1}"} for i in range(7)]})
+    run("build", path)
+    data = json.loads(path.read_text())
+    card = data["nodes"][0]
+    check("a wordy card is widened past the narrowest rung", card["width"] > 300,
+          f'{card["width"]}')
+    check("and it stops being a column", card["height"] <= card["width"],
+          f'{card["width"]}x{card["height"]}')
+    check("the width stays inside a readable measure", card["width"] <= 640,
+          f'{card["width"]}')
+    check("every card on a canvas shares one width",
+          len({n["width"] for n in data["nodes"]}) == 1)
+
+    # A fitted width is a placement decision, so it stays with the placement.
+    width = card["width"]
+    run("build", path, "--keep-positions")
+    kept = json.loads(path.read_text())
+    check("--keep-positions keeps the fitted width",
+          kept["nodes"][0]["width"] == width, f'{kept["nodes"][0]["width"]}')
+
+    # A one-line card never wraps, so widening it would buy nothing.
+    path = write(tmp / "short.canvas", {"layout": "grid", "nodes": [
+        {"id": f"g{i}", "type": "text", "text": f"## {i}\n\nShort."}
+        for i in range(9)], "edges": []})
+    run("build", path)
+    data = json.loads(path.read_text())
+    check("a canvas of short cards keeps the narrowest width",
+          data["nodes"][0]["width"] == 300, f'{data["nodes"][0]["width"]}')
+    before = path.read_text()
+    run("build", path)
+    check("fitting is idempotent", path.read_text() == before)
+
+
+def test_cycles(tmp):
+    section("CYCLES")
+    # Longest-path layering only means something on a DAG. The old bound was one
+    # pass per node, so on a cycle depth grew with the passes rather than with
+    # the nodes: five boxes in a loop came out as twenty-six layers.
+    path = write(tmp / "ring.canvas", {"layout": "dagre", "nodes": [
+        {"id": f"r{i}", "type": "text", "text": f"## R{i}\n\nA step."}
+        for i in range(5)],
+        "edges": [{"fromNode": f"r{i}", "toNode": f"r{(i + 1) % 5}"}
+                  for i in range(5)]})
+    code, out, err = run("build", path)
+    check("a canvas with a feedback loop builds", code == 0, err.strip()[:140])
+    data = json.loads(path.read_text())
+    check("five boxes in a loop make at most five rows",
+          len({n["y"] for n in data["nodes"]}) <= 5,
+          f'{len({n["y"] for n in data["nodes"]})} rows')
+    check("a cycle does not overlap", overlapping(data) is None)
 
 
 def test_examples(tmp):

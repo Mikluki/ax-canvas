@@ -52,6 +52,8 @@ ln -sfn "$DEST/scripts/canvas.py" "$SHIM"
     || { echo "ERROR: 'canvas --help' failed." >&2; exit 1; }
 "$SHIM" build --help >/dev/null \
     || { echo "ERROR: 'canvas build' failed to start - do canvas_geom.py and canvas_check.py exist?" >&2; exit 1; }
+"$SHIM" set-text --help >/dev/null \
+    || { echo "ERROR: 'canvas set-text' failed to start." >&2; exit 1; }
 "$SHIM" export --help >/dev/null \
     || { echo "ERROR: 'canvas export' failed to start." >&2; exit 1; }
 
@@ -70,6 +72,18 @@ cp "$SMOKE/smoke.canvas" "$SMOKE/once"
 cmp -s "$SMOKE/once" "$SMOKE/smoke.canvas" \
     || { echo "ERROR: rebuilding changed the file - the build is not idempotent." >&2; exit 1; }
 
+# set-text is the write half of print, and the round trip has to be the identity:
+# it is the only way an agent can change a card's words without hand-escaping JSON.
+printf '## A\n\nrewritten by the smoke test\n' \
+    | "$SHIM" set-text "$SMOKE/smoke.canvas" a >/dev/null \
+    || { echo "ERROR: 'canvas set-text' failed on the installed copy." >&2; exit 1; }
+"$SHIM" print "$SMOKE/smoke.canvas" a --raw \
+    | "$SHIM" set-text "$SMOKE/smoke.canvas" a >/dev/null
+"$SHIM" print "$SMOKE/smoke.canvas" a --raw | grep -q 'rewritten by the smoke test' \
+    || { echo "ERROR: 'canvas print --raw | canvas set-text' did not round-trip." >&2; exit 1; }
+"$SHIM" build "$SMOKE/smoke.canvas" >/dev/null \
+    || { echo "ERROR: the canvas did not rebuild after set-text." >&2; exit 1; }
+
 # scripts/ ships whole, so a test file put back there would install. dev/ is the place.
 if compgen -G "$DEST/scripts/test_*.py" >/dev/null; then
     echo "ERROR: a test file installed from scripts/ - repo infra belongs in dev/." >&2
@@ -87,7 +101,7 @@ for tool in Write Edit; do
     grep -q "^  - $tool\$" "$DEST/SKILL.md" \
         || { echo "ERROR: SKILL.md allowed-tools is missing $tool - it writes canvas files." >&2; exit 1; }
 done
-for sub in build check export; do
+for sub in build print set-text export; do
     grep -q "Bash(canvas $sub \*)" "$DEST/SKILL.md" \
         || { echo "ERROR: SKILL.md allowed-tools is missing Bash(canvas $sub *)." >&2; exit 1; }
 done

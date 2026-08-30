@@ -8,9 +8,10 @@
 Dispatches to a sibling script and hands the process over with execvp, so
 stdout, stderr and the exit code pass through untouched.
 
-    canvas build  <file.canvas> [--layout ...]   size, position, validate, write
-    canvas check  <file.canvas>                  the same checks, writing nothing
-    canvas export <file.canvas>                  render to PNG or SVG
+    canvas build    <file.canvas> [--layout ...]   size, position, validate, write
+    canvas print    <file.canvas> [id ...]         the map, or the text of named nodes
+    canvas set-text <file.canvas> <id>             replace one node's text, from stdin
+    canvas export   <file.canvas>                  render to PNG or SVG
 
 A canvas is a path, not a name: `canvas build docs/payments.canvas`. There is no
 canvas directory to know about and nothing to resolve.
@@ -26,9 +27,10 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 
 # subcommand -> (script, extra args, one-line summary)
 COMMANDS = {
-    "build":  ("canvas_build.py", [], "size, position and validate, then write"),
-    "check":  ("canvas_build.py", ["--dry-run"], "the same checks, writing nothing"),
-    "export": ("canvas_export.py", [], "render to PNG or SVG"),
+    "build":    ("canvas_build.py", [], "size, position and validate, then write"),
+    "print":    ("canvas_build.py", ["--dry-run"], "the map, or the text of named nodes"),
+    "set-text": ("canvas_set_text.py", [], "replace one node's text, read from stdin"),
+    "export":   ("canvas_export.py", [], "render to PNG or SVG"),
 }
 
 

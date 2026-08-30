@@ -9,7 +9,7 @@ mean it will open fine but read badly. The split matters: an error stops a build
 a warning is advice.
 """
 
-from canvas_geom import GRID
+from canvas_geom import DIRECTIONS, GRID
 
 VALID_TYPES = {"text", "file", "link", "group"}
 VALID_COLORS = {"1", "2", "3", "4", "5", "6"}
@@ -20,6 +20,22 @@ VALID_ENDS = {"none", "arrow"}
 # canvas gets unwieldy to read and to pan, well before it gets slow. Advice, not
 # a limit - a big canvas is a judgement call, not a malformed file.
 BUSY_NODES = 100
+
+
+def _positive_int(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+# The layout knobs live in the canvas rather than on the command line, so the
+# file is where a wrong one has to be caught. Each is (is it valid, what to do).
+KNOB_RULES = {
+    "direction": (lambda v: v in DIRECTIONS, f"use one of {', '.join(DIRECTIONS)}"),
+    "columns": (_positive_int, "use a whole number of columns above zero"),
+    "axis": (lambda v: v in ("horizontal", "vertical"),
+             'use "horizontal" or "vertical"'),
+    "center": (lambda v: isinstance(v, str) and bool(v), "name a node id"),
+    "iterations": (_positive_int, "use a whole number of iterations above zero"),
+}
 
 
 def check_source(data):
@@ -38,6 +54,9 @@ def check_source(data):
     layout = data.get("layout")
     if layout is not None and not isinstance(layout, str):
         errors.append("'layout' must be a string")
+    for knob, (valid, remedy) in KNOB_RULES.items():
+        if knob in data and not valid(data[knob]):
+            errors.append(f"'{knob}' is {data[knob]!r}; {remedy}")
 
     ids, group_ids = set(), set()
     for i, node in enumerate(nodes):
@@ -53,6 +72,11 @@ def check_source(data):
             ids.add(nid)
         if node.get("type") == "group":
             group_ids.add(nid)
+
+    centre = data.get("center")
+    if isinstance(centre, str) and centre and centre not in ids:
+        warnings.append(f"'center' names '{centre}', which is not a node on this "
+                        f"canvas; radial will use the most-connected one instead")
 
     for node in nodes:
         if not isinstance(node, dict):

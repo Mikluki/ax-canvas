@@ -44,7 +44,11 @@ honoured, so a layout can never quietly move a node into the wrong zone.
 Taking away the ability to write JSON does not prevent bad diagrams; it only prevents
 fixing them. Write freely, then be told immediately and precisely what is wrong. The
 build validates its input and its own output and writes nothing if either fails. On
-success it says one line.
+success it prints the map: every id, the zone it is in, its first line, every edge, and
+the boxes the layout produced. "What is on this canvas" is a command, never a file to
+open and pick apart. `canvas print` reads that same map back out of the file - with node
+ids after it, the full text of the cards you name, and `--all` for every card at once.
+It lays nothing out, so what it reports is what Obsidian will open.
 
 **Do not invent a language.**
 Every custom syntax has to be learned by the agent and taught by the docs, which is
@@ -81,12 +85,16 @@ filled in. Nothing else is.
 produces a byte-identical file, so:
 
 - there is no add, move or delete - you edit the file and build again
+- a card's words change through `canvas set-text`, the one field `Edit` cannot reach
 - there are no `.bak` files, because there is nothing to undo
 - ids come from content, never from a clock, so a rebuild is an empty `git diff`
 - a mistake is one edit away from fixed, instead of permanent
 
-Semantics are yours and are never inferred back from geometry: a node's `group` and
-the canvas's `layout` are read, honoured and preserved. Obsidian keeps them too - it
+Semantics are yours and are never inferred back from geometry: a node's `group`, the
+canvas's `layout` and that layout's knobs are read, honoured and preserved. Geometry is
+never yours, and that now includes card width - build fits it to the text, because at
+the narrowest size a card is 35 characters across and a wordy one becomes a column of
+broken lines. It cannot do that if a stored width from the last run outranks it. Obsidian keeps them too - it
 captures unrecognised fields into an `unknownData` bag on load and writes them back
 on save, at node, edge and document level - so they survive a round trip through the
 app.
@@ -143,17 +151,20 @@ The corollary: "diagram this architecture" will not reach it. Type `/canvas`.
 ## Commands
 
 ```bash
-canvas build  <file.canvas> [--layout ...]   size, position, validate, write
-canvas check  <file.canvas>                  the same checks, writing nothing
-canvas export <file.canvas>                  render to PNG or SVG
+canvas build    <file.canvas> [--layout ...]   size, position, validate, write
+canvas print    <file.canvas> [id ...]         the map, or the text of named nodes
+canvas set-text <file.canvas> <id>             replace one node's text, from stdin
+canvas export   <file.canvas>                  render to PNG or SVG
 ```
 
 A canvas is a path, not a name. There is no canvas directory, no vault detection and
 nothing resolved by search - which is also why there is no `ls`: `ls *.canvas` already
 works.
 
-Layouts: `dagre` (`--direction TB|LR|BT|RL`), `force`, `radial` (`--center`), `grid`
-(`--columns`), `linear` (`--axis`). Groups are laid out hierarchically - members are
+Layouts: `dagre` (`--direction TB|BT`, vertical only), `force` (`--iterations`), `radial`
+(`--center`), `grid` (`--columns`), `linear` (`--axis`). Every knob is recorded in the
+canvas beside `layout`, so a flag is a decision that survives the session rather than
+one run's geometry with nothing left saying why. Groups are laid out hierarchically - members are
 arranged among themselves, the group becomes a box, and the boxes are arranged with
 edges lifted to group level - so zones shape the diagram instead of being drawn around
 it afterwards, and they never overlap.
