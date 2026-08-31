@@ -44,11 +44,16 @@ honoured, so a layout can never quietly move a node into the wrong zone.
 Taking away the ability to write JSON does not prevent bad diagrams; it only prevents
 fixing them. Write freely, then be told immediately and precisely what is wrong. The
 build validates its input and its own output and writes nothing if either fails. On
-success it prints the map: every id, the zone it is in, its first line, every edge, and
-the boxes the layout produced. "What is on this canvas" is a command, never a file to
-open and pick apart. `canvas print` reads that same map back out of the file - with node
-ids after it, the full text of the cards you name, and `--all` for every card at once.
-It lays nothing out, so what it reports is what Obsidian will open.
+success it prints the map: every node in the order the layout put it, the zone it is in,
+its first line, and what it points at. "What is on this canvas" is a command, never a
+file to open and pick apart. `canvas print` reads that same map back out of the file -
+with node ids after it, the full text of the cards you name, and `--all` for every card
+at once. It lays nothing out, so what it reports is what Obsidian will open.
+
+The map reports the shape, never the geometry. Depth, a cut edge, an unconnected node -
+those the author decides and cannot otherwise see. Coordinates and box sizes they cannot
+change, so printing them only asks them to read past a number. `canvas export` draws the
+picture; the map says the shape.
 
 **Do not invent a language.**
 Every custom syntax has to be learned by the agent and taught by the docs, which is

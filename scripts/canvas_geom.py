@@ -210,6 +210,11 @@ def _layout_grid(items, _edges, opts):
 def _layers(ids, edges):
     """Longest-path layering over the DAG left once back edges are removed.
 
+    Returns (layer, back). The cut set comes back with the layering because it
+    is the other half of the same answer: which edges got a say in the order,
+    and which were only drawn. Nothing can recover it afterwards from the
+    positions alone.
+
     Relaxing until nothing changes is only meaningful on a DAG. A feedback loop
     is normal in an architecture diagram, and on a cycle the old bound - one
     pass per node - let depth run up with the number of passes rather than the
@@ -256,7 +261,7 @@ def _layers(ids, edges):
                 changed = True
         if not changed:
             break
-    return layer
+    return layer, back
 
 
 def _layout_dagre(items, edges, opts):
@@ -270,7 +275,7 @@ def _layout_dagre(items, edges, opts):
         direction = "TB"
     vertical = direction in ("TB", "BT")
 
-    layer = _layers(ids, edges)
+    layer, _ = _layers(ids, edges)
     by_layer = {}
     for i in ids:
         by_layer.setdefault(layer[i], []).append(i)
@@ -329,7 +334,7 @@ def _layout_linear(items, edges, opts):
         return {}
     box = _boxes(items)
     if edges:
-        layer = _layers(ids, edges)
+        layer, _ = _layers(ids, edges)
         index = {i: n for n, i in enumerate(ids)}
         ids = sorted(ids, key=lambda i: (layer[i], index[i]))
     horizontal = opts.get("axis", "horizontal") == "horizontal"
@@ -341,12 +346,8 @@ def _layout_linear(items, edges, opts):
     return pos
 
 
-def _layout_radial(items, edges, opts):
-    """Rings around one centre, by graph distance."""
-    ids = _order(items)
-    if not ids:
-        return {}
-    box = _boxes(items)
+def _rings(ids, edges, centre=None):
+    """Ring number per node, by graph distance from a centre. Returns (rings, centre)."""
     idset = set(ids)
     adjacent = {i: set() for i in ids}
     for a, b in edges:
@@ -354,7 +355,6 @@ def _layout_radial(items, edges, opts):
             adjacent[a].add(b)
             adjacent[b].add(a)
 
-    centre = opts.get("center")
     if centre not in idset:
         # Most-connected node, ties broken by input order for determinism.
         index = {i: n for n, i in enumerate(ids)}
@@ -372,9 +372,22 @@ def _layout_radial(items, edges, opts):
                     rings[other] = depth
                     nxt.append(other)
         frontier = nxt
-    # Anything unreachable from the centre goes on one ring past the rest.
+    # Anything unreachable from the centre goes one ring past the outermost real
+    # one. `depth` has already run past the last populated ring by the time the
+    # frontier empties, so it is the wrong number to count from.
+    outer = max(rings.values(), default=0)
     for i in ids:
-        rings.setdefault(i, depth + 1)
+        rings.setdefault(i, outer + 1)
+    return rings, centre
+
+
+def _layout_radial(items, edges, opts):
+    """Rings around one centre, by graph distance."""
+    ids = _order(items)
+    if not ids:
+        return {}
+    box = _boxes(items)
+    rings, centre = _rings(ids, edges, opts.get("center"))
 
     by_ring = {}
     for i in ids:
@@ -541,6 +554,31 @@ def _extent(pos, items):
 
 
 # ─────────────────────────────────────────── the driver
+
+
+def structure(ids, edges, algorithm, opts=None):
+    """What the layout decided about order, for reporting. Returns (rank, cut, tag).
+
+    The build already works this out and then throws it away, which leaves the
+    map describing a canvas by its pixels - the one thing an author does not
+    control - and silent about the thing they do: what ends up before what. So
+    it is computed the same way here and printed instead.
+
+    grid and force have no order to report, and neither does any layout on a
+    canvas with no edges, so those return nothing rather than a column of
+    zeroes pretending to mean something.
+    """
+    opts = dict(opts or {})
+    pairs = [(a, b) for a, b in edges]
+    if not pairs:
+        return {}, set(), None
+    if algorithm in ("dagre", "linear"):
+        rank, cut = _layers(ids, pairs)
+        return rank, cut, "d"
+    if algorithm == "radial":
+        rings, _ = _rings(ids, pairs, opts.get("center"))
+        return rings, set(), "r"
+    return {}, set(), None
 
 
 def arrange(nodes, edges, algorithm, opts=None):

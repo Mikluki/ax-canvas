@@ -65,18 +65,16 @@ Build prints a map on success. `canvas print <file>` is that same map read back 
 the file, and never writes.
 
 ```
-docs/payments.canvas  dagre TB  extent 740x860
+docs/payments.canvas  dagre TB
 
-ZONES
-  edge  x=0    y=0    400x260  1  "Edge"
-  core  x=180  y=360  400x500  2  "Core Services"
+ZONES  id / nodes / label
+  edge  1  "Edge"
+  core  1  "Core Services"
 
-NODES
-  gateway  edge  300x120  50ch  "## API Gateway"
-  auth     core  300x120  34ch  "## Auth"
-
-EDGES
-  gateway  ->  auth  "JWT check"
+FLOW  depth / id / zone / chars / first line, then what it points at
+  d0  gateway  edge  50ch  "## API Gateway"
+        -> auth  "JWT check"
+  d1  auth     core  34ch  "## Auth"
 
 2 nodes, 1 edges, 2 zones
 ```
@@ -84,6 +82,16 @@ EDGES
 **Start any change to a canvas that already exists here.** It answers what you would
 otherwise open the file to ask: what is on it, what are the ids, which zone each node is
 in, what each one says, what points at what.
+
+Read it top to bottom and you are reading the flow. `d0`, `d1` are the layers the layout
+put things in - `r0`, `r1` are radial's rings, and `grid` and `force` have no order to
+report, so the column is not there. Two markers appear when they apply:
+
+- `cut` on an edge - it closes a loop, so it is drawn but got no say in the ordering.
+- `orphan` on a node - nothing points at it and it points at nothing.
+
+There is no geometry in the map. Sizes and positions are build's, you cannot change them,
+and a number you cannot act on is one more thing to read past.
 
 - `canvas print <file> <id> <id>...` - the full text of the nodes you name.
 - `canvas print <file> --all` - every card, for a question about the whole canvas:

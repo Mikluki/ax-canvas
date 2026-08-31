@@ -213,20 +213,80 @@ def first_line(node):
 
 
 def columns(rows):
-    """Left-aligned columns with the last field free, so a label can run long."""
+    """Left-aligned columns, trailing space trimmed so an empty last field costs nothing."""
     if not rows:
         return []
-    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]) - 1)]
-    return ["  " + "  ".join(cell.ljust(w) for cell, w in zip(row, widths)) + "  " + row[-1]
+    widths = [max(len(row[i]) for row in rows) for i in range(len(rows[0]))]
+    return ["  " + "  ".join(cell.ljust(w) for cell, w in zip(row, widths)).rstrip()
             for row in rows]
 
 
-def describe(data, canvas_path, built=True):
-    """The map: every id, the zone it is in, what it says, and every edge.
+def flow(content, edges, layout, centre=None):
+    """The nodes in the order the layout puts them, each followed by what it points at.
 
-    This is the whole return path of the loop, and the reason there is nothing to
-    go and fetch afterwards. Positions are here to say what the layout did, never
-    to decide anything - a node's zone is its "group" field, printed beside it.
+    One section rather than a node list and an edge list, because the question
+    an author actually has - what does this diagram say, and in what order - is
+    answered by neither on its own. Reading it top to bottom is reading the flow.
+
+    Depth and the cut set come from the engine rather than from the positions.
+    A canvas is laid out from its edges, so the edges are where the answer is,
+    and an author who has just written the file has no positions yet anyway.
+    """
+    ids = [str(n.get("id")) for n in content]
+    pairs = [(str(e.get("fromNode")), str(e.get("toNode")))
+             for e in edges if isinstance(e, dict)]
+    rank, cut, tag = geom.structure(ids, pairs, layout, {"center": centre})
+
+    index = {i: n for n, i in enumerate(ids)}
+    order = sorted(ids, key=lambda i: (rank.get(i, 0), index[i])) if tag else ids
+    linked = {i for pair in pairs for i in pair}
+
+    outgoing = {}
+    for edge in edges:
+        if isinstance(edge, dict):
+            outgoing.setdefault(str(edge.get("fromNode")), []).append(edge)
+
+    legend = ("depth / " if tag else "") + "id / zone / chars / first line"
+    if pairs:
+        legend += ", then what it points at"
+    head = ("FLOW" if pairs else "NODES") + "  " + legend
+
+    node = {str(n.get("id")): n for n in content}
+    rows = columns([
+        (*((f"{tag}{rank.get(i, 0)}",) if tag else ()),
+         i, str(node[i].get("group") or "-"),
+         f'{len(node[i]["text"])}ch' if isinstance(node[i].get("text"), str) else "-",
+         f'"{first_line(node[i])}"',
+         "" if i in linked or not pairs else "orphan")
+        for i in order])
+
+    out = [head]
+    for row, i in zip(rows, order):
+        out.append(row)
+        for edge in outgoing.get(i, []):
+            label = f'  "{edge["label"]}"' if edge.get("label") else ""
+            mark = "  cut" if (i, str(edge.get("toNode"))) in cut else ""
+            out.append(f"        -> {edge.get('toNode')}{label}{mark}")
+    if cut:
+        out.append("  cut = drawn, but not layered (it closes a loop)")
+
+    # An edge leaving a node that does not exist has nowhere to nest, and build
+    # refuses to write one - but print reads whatever is on disk, so it says so
+    # rather than dropping the edge and looking like the file is fine.
+    stray = [e for e in edges if isinstance(e, dict) and str(e.get("fromNode")) not in node]
+    if stray:
+        out.append("  from a node that does not exist:")
+        out += [f"        {e.get('fromNode')} -> {e.get('toNode')}" for e in stray]
+    return out
+
+
+def describe(data, canvas_path, built=True):
+    """The map: every node in layout order, what it says, and what it points at.
+
+    This is the whole return path of the loop, and the reason there is nothing
+    to go and fetch afterwards. It reports what the author decides and what the
+    layout derived from it - never geometry, which is the engine's and which
+    they cannot act on. `canvas export` draws the picture; this says the shape.
 
     Counts come last because they are the least of it: their job is to catch an
     edit that deleted more than it meant to.
@@ -242,37 +302,19 @@ def describe(data, canvas_path, built=True):
         head += f" {knob}"
     if not built:
         head += "  no geometry yet - run canvas build"
-    elif nodes:
-        span = lambda axis, size: (min(n.get(axis, 0) for n in nodes),
-                                   max(n.get(axis, 0) + n.get(size, 0) for n in nodes))
-        (left, right), (top, bottom) = span("x", "width"), span("y", "height")
-        head += f"  extent {int(right - left)}x{int(bottom - top)}"
     out = [head]
 
     if zones:
         members = {}
         for node in content:
             members[node.get("group")] = members.get(node.get("group"), 0) + 1
-        out += ["", "ZONES"] + columns([
-            (str(z.get("id")),
-             *((f'x={int(z.get("x", 0))}', f'y={int(z.get("y", 0))}',
-                f'{int(z.get("width", 0))}x{int(z.get("height", 0))}') if built else ()),
-             str(members.get(z.get("id"), 0)), f'"{first_line(z)}"')
+        out += ["", "ZONES  id / nodes / label"] + columns([
+            (str(z.get("id")), str(members.get(z.get("id"), 0)), f'"{first_line(z)}"')
             for z in zones])
 
     if content:
-        out += ["", "NODES"] + columns([
-            (str(n.get("id")), str(n.get("group") or "-"),
-             *((f'{int(n.get("width", 0))}x{int(n.get("height", 0))}',) if built else ()),
-             f'{len(n["text"])}ch' if isinstance(n.get("text"), str) else "-",
-             f'"{first_line(n)}"')
-            for n in content])
-
-    if edges:
-        out += ["", "EDGES"] + columns([
-            (str(e.get("fromNode")), "->", str(e.get("toNode")),
-             f'"{e["label"]}"' if e.get("label") else "-")
-            for e in edges if isinstance(e, dict)])
+        centre = data.get("center") if layout == "radial" else None
+        out += [""] + flow(content, edges, layout, centre)
 
     out += ["", f"{len(content)} nodes, {len(edges)} edges, {len(zones)} zones"]
     return "\n".join(out)

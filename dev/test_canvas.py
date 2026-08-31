@@ -15,6 +15,7 @@ pass means the installed tool works and not merely that the modules import.
 """
 
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -43,15 +44,6 @@ def run(*args, stdin=None):
     proc = subprocess.run(["uv", "run", "--script", str(CANVAS), *map(str, args)],
                           input=stdin, capture_output=True, text=True, timeout=180)
     return proc.returncode, proc.stdout, proc.stderr
-
-
-def extent(data):
-    nodes = data["nodes"]
-    if not nodes:
-        return 0, 0
-    wide = (max(n["x"] + n["width"] for n in nodes) - min(n["x"] for n in nodes))
-    tall = (max(n["y"] + n["height"] for n in nodes) - min(n["y"] for n in nodes))
-    return int(wide), int(tall)
 
 
 def write(path, data):
@@ -89,6 +81,56 @@ def sample(layout, zones=True):
     return {"layout": layout, "nodes": nodes, "edges": edges}
 
 
+def test_flow(tmp):
+    section("FLOW")
+    path = write(tmp / "flow.canvas", sample("dagre", zones=False))
+    run("build", path)
+    code, out, _ = run("print", path)
+    body = [l for l in out.split("\n") if l.startswith("  d")]
+    check("every node carries its depth", len(body) == 6, out.strip()[:200])
+    check("the flow is ordered by depth",
+          [l.split()[0] for l in body] == sorted(l.split()[0] for l in body),
+          " ".join(l.split()[0] for l in body))
+    rows = out.split("\n")
+    first = next(n for n, l in enumerate(rows) if l.startswith("  d0  a "))
+    check("a node's edges are nested under it",
+          rows[first + 1].startswith("        -> ") and rows[first + 2].startswith("        -> "),
+          "\n".join(rows[first:first + 3]))
+    check("depth follows the edges", "  d2  c " in out and "  d3  f " in out, out.strip()[:200])
+
+    # A feedback loop: the cut edge is still drawn, and the map says which one.
+    data = sample("dagre", zones=False)
+    data["edges"].append({"fromNode": "f", "toNode": "a", "label": "retry"})
+    path = write(tmp / "cycle.canvas", data)
+    code, out, _ = run("build", path)
+    check("a cycle builds", code == 0, out.strip()[:120])
+    check("the cut edge is marked", "-> a  \"retry\"  cut" in out, out.strip()[:300])
+    check("the cut marker is explained", "closes a loop" in out, out.strip()[:120])
+
+    # A node nothing points at, which no other output would mention.
+    data = sample("dagre", zones=False)
+    data["nodes"].append({"id": "lonely", "type": "text", "text": "## Lonely"})
+    path = write(tmp / "stray.canvas", data)
+    code, out, _ = run("build", path)
+    check("an unconnected node is marked", "lonely" in out and "orphan" in out,
+          out.strip()[:300])
+    check("connected nodes are not", out.count("orphan") == 1, out.strip()[:300])
+
+    # grid has no layering to report, so it must not invent one.
+    path = write(tmp / "grid.canvas", sample("grid", zones=False))
+    run("build", path)
+    code, out, _ = run("print", path)
+    check("grid reports no depth", "depth" not in out and "NODES" not in out.split("\n")[0],
+          out.strip()[:200])
+    check("grid still lists the edges", "-> " in out, out.strip()[:200])
+
+    # radial reports rings instead.
+    path = write(tmp / "radial.canvas", sample("radial", zones=False))
+    run("build", path, "--center", "a")
+    code, out, _ = run("print", path)
+    check("radial reports rings", "  r0  a " in out, out.strip()[:200])
+
+
 def section(title):
     print(f"\n=== {title} ===")
 
@@ -100,6 +142,7 @@ def main():
         test_idempotence(tmp)
         test_resizing(tmp)
         test_semantics(tmp)
+        test_flow(tmp)
         test_errors(tmp)
         test_media(tmp)
         test_flags(tmp)
@@ -362,11 +405,11 @@ def test_flags(tmp):
     before = path.read_text()
     code, out, err = run("print", path)
     check("print reports without writing", code == 0 and path.read_text() == before, err.strip())
-    check("the map names the effective direction", " dagre TB " in out,
+    check("the map names the effective direction", out.split("\n")[0].endswith(" dagre TB"),
           out.split("\n")[0])
-    ids = [n["id"] for n in json.loads(before)["nodes"]]
-    check("the map names every node", all(f"\n  {i} " in out for i in ids), out.strip()[:200])
-    check("the map lists the edges", "EDGES" in out and "->" in out, out.strip()[:200])
+    ids = [n["id"] for n in json.loads(before)["nodes"] if n["type"] != "group"]
+    check("the map names every node", all(f"  {i} " in out for i in ids), out.strip()[:200])
+    check("the map lists the edges", "FLOW" in out and "-> " in out, out.strip()[:200])
 
     node = json.loads(before)["nodes"][0]
     code, out, err = run("print", path, node["id"])
@@ -443,11 +486,10 @@ def test_knobs(tmp):
     # re-ran the layout and answered in TB whatever the file was built with.
     path = write(tmp / "readback.canvas", sample("dagre", zones=False))
     run("build", path, "--direction", "BT")
-    wide, tall = extent(json.loads(path.read_text()))
     code, out, err = run("print", path)
-    check("print reports the geometry that is on disk",
-          f"extent {wide}x{tall}" in out, out.split("\n")[0])
-    check("print reports the recorded direction", " dagre BT " in out,
+    check("the map carries no geometry",
+          not re.search(r"x=|extent |\b\d{3}x\d{2,3}\b", out), out.strip()[:200])
+    check("print reports the recorded direction", " dagre BT" in out,
           out.split("\n")[0])
 
     path = write(tmp / "unbuilt.canvas", sample("dagre", zones=False))
