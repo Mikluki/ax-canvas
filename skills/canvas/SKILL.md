@@ -97,8 +97,9 @@ and a number you cannot act on is one more thing to read past.
 - `canvas print <file> --all` - every card, for a question about the whole canvas:
   `canvas print x.canvas --all | grep -i replica`.
 
-Check your own work this way, never with `grep` on the `.canvas` file: print answers in
-the ids you are working in, the file answers in escaped JSON.
+Ask the canvas what it says this way, never by reading the `.canvas` file: print answers
+in the ids you are working in, the file answers in escaped JSON. Reading the file to
+find the line an `Edit` will match is the other thing entirely, and is below.
 
 ## Changing a canvas
 
@@ -120,8 +121,27 @@ EOF
 
 **Everything else: `Edit`.** An edge, a `group`, a `color`, a group's label, a whole
 node's skeleton - each is one short line in the file, so `Edit` matches it exactly and
-fails loudly when it does not. To add a card, `Edit` the skeleton in beside its
-neighbour and then fill it with `set-text`:
+fails loudly when it does not.
+
+`Edit` needs a string that is in the file, so the file is where you go to get it. Build
+writes one key per line with `"id"` first, and an id is unique, which makes that line the
+anchor for everything in its node:
+
+```jsonc
+    {
+      "id": "billing",     // unique in the file - anchor on this line
+      "type": "text",
+      "group": "core",
+```
+
+Every structural change is the same move: match the `"id"` line and grow or shrink around
+it. Add a node by putting a skeleton in front of its neighbour's id line, delete one by
+matching its block and replacing it with nothing, move it between zones by changing
+`"group"` with the id line carried along above it. When `Edit` says the string is not
+unique, extend upwards until you reach an id line. `canvas print` already lists every id,
+so one `grep -n '"id": "billing"'` is usually all the file you need to open.
+
+To add a card, `Edit` in the skeleton and then fill it with `set-text`:
 
 ```json
 {"id": "audit", "type": "text", "group": "core", "text": ""}
