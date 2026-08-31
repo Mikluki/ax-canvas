@@ -298,8 +298,7 @@ def measure(evs, run_dir):
     refs = {}
     for call in calls:
         blob = str(call[2].get("file_path", "")) + " " + str(call[2].get("command", ""))
-        for name in ("examples.md", "canvas-spec.md", "mermaid-patterns.md",
-                     "layout-algorithms.md"):
+        for name in ("examples.md", "canvas-spec.md", "mermaid-patterns.md"):
             if name in blob:
                 refs[name] = refs.get(name, 0) + 1
     refs = [f"{name} x{n}" if n > 1 else name for name, n in sorted(refs.items())]

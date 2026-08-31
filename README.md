@@ -193,8 +193,8 @@ It prints the output path on stdout and a one-line summary on stderr, so
 ```
 deploy.sh                        Install to ~/.claude/skills/canvas + the canvas shim
 skills/canvas/SKILL.md           The single skill, /canvas
-skills/canvas/references/        examples, layout behaviour, the JSON Canvas schema
-scripts/canvas.py                The `canvas` entry point: build | check | export
+skills/canvas/references/        examples, mermaid syntax, the JSON Canvas schema
+scripts/canvas.py                The `canvas` entry point: build | print | set-text | export
 scripts/canvas_geom.py           Pure: sizing, the five layouts, group nesting
 scripts/canvas_check.py          Pure: the rules, split into errors and warnings
 scripts/canvas_build.py          The only writer
