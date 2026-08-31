@@ -16,17 +16,15 @@ allowed-tools:
 
 Build `.canvas` files that open natively in Obsidian.
 
-**You write the canvas file. `canvas build` fills in the geometry.** That is the whole
-mechanism. Spend your attention on understanding the system and deciding what the
-diagram should say; ids, sizes, positions, card widths, the grid, z-order and media are
-not your problem. Build owns every number in the file, including how wide the cards are
-and how far apart the layers sit, and it recomputes all of them from your text on every
-run.
+**You write the content. `canvas build` writes every number.** Ids, sizes, positions,
+card widths, the grid, z-order and media are not your problem, and nothing you put in
+those fields survives a build. Spend your attention on understanding the system and
+deciding what the diagram should say.
 
 ## The file you write
 
 JSON Canvas with the geometry left out. A node needs a `type` and its content; `group`
-names the zone it belongs to; edges reference node ids exactly, because you chose them.
+names the zone it belongs to; edges reference node ids exactly.
 
 ```json
 {
@@ -46,28 +44,25 @@ names the zone it belongs to; edges reference node ids exactly, because you chos
 }
 ```
 
-Then:
-
 ```bash
 canvas build docs/payments.canvas
 ```
 
-`id` is optional - build derives a stable one from the content - but naming your own is
-usually worth it, because edges read better and your next edit knows what to point at.
-`layout` is optional and defaults to `dagre`.
+`id` is optional - build derives a stable one from the content - but name your own,
+because edges read better and your next edit knows what to point at. `layout` defaults
+to `dagre`.
 
-Every layout knob lives in the file, next to `layout`: `direction`, `columns`, `axis`,
+Every layout knob lives in the file next to `layout`: `direction`, `columns`, `axis`,
 `center`, `iterations`. Set one with its flag and build records it, so the next build
-reproduces the same geometry without being told again. You can also write it yourself.
+reproduces the same geometry without being told again. `canvas build --help` for flags.
 
-Build is a formatter, not a one-way compiler. It recomputes every coordinate from
-scratch, so run it as often as you like: the same file always produces the same result,
-and there is nothing to accumulate, back up or undo. Git is the history.
+Build recomputes every coordinate from scratch and refuses to write on any error: run it
+as often as you like, and a canvas that builds is one Obsidian will open intact.
 
-## What build tells you
+## Reading a canvas
 
-On success build prints the map: every id, the zone it is in, its first line and how
-much text it carries, every edge, the box each zone came out as, and the whole extent.
+Build prints a map on success. `canvas print <file>` is that same map read back out of
+the file, and never writes.
 
 ```
 docs/payments.canvas  dagre TB  extent 740x860
@@ -86,21 +81,16 @@ EDGES
 2 nodes, 1 edges, 2 zones
 ```
 
-`canvas print <file>` is that same map, read back out of the file. **Start any change to
-a canvas that already exists there.** It is faster than opening the file and it answers
-the questions you would otherwise open it to answer: what is on this canvas, what are
-the ids, which zone is each node in, what does each one say, what points at what. It
-reads and never writes, so what it shows is what Obsidian will open.
+**Start any change to a canvas that already exists here.** It answers what you would
+otherwise open the file to ask: what is on it, what are the ids, which zone each node is
+in, what each one says, what points at what.
 
-`canvas print <file> <id> <id>...` gives the full text of the nodes you name. The map
-tells you which cards matter; this tells you what they say. `--all` gives every card at
-once, which is how you ask a question about the whole canvas: `canvas print x.canvas
---all | grep -i replica`. Between them there is nothing on a canvas you have to open the
-file to find out.
+- `canvas print <file> <id> <id>...` - the full text of the nodes you name.
+- `canvas print <file> --all` - every card, for a question about the whole canvas:
+  `canvas print x.canvas --all | grep -i replica`.
 
-The positions are there to tell you what the layout did. Read them for that and for
-nothing else - they are recomputed on every build, and which zone a node belongs to is
-its `group` field, printed beside it.
+Check your own work this way, never with `grep` on the `.canvas` file: print answers in
+the ids you are working in, the file answers in escaped JSON.
 
 ## Changing a canvas
 
@@ -108,7 +98,9 @@ Two tools, split by one fact about the file: a card's text is stored JSON-escape
 single line, and everything else is short unescaped JSON.
 
 **Text: `canvas set-text`.** It takes the new text on stdin, in exactly the form
-`canvas print` showed it to you - real newlines, nothing to escape.
+`canvas print` showed it to you - real newlines, nothing to escape. Type newlines for
+structure only; Obsidian does the wrapping, and a hand-wrapped line only makes the card
+taller.
 
 ```bash
 canvas set-text docs/payments.canvas auth <<'EOF'
@@ -130,12 +122,8 @@ neighbour and then fill it with `set-text`:
 `Write` still rewrites the whole canvas, which is the right move when the change is most
 of it.
 
-The geometry sitting around your edit is derived: it is not in your way, and there is
-nothing to strip out or reset before you start. Make every change first and build once
-at the end - `set-text` deliberately leaves the geometry stale, because a build per edit
-is a build wasted.
-
-There is no add, no delete, no move: the file is the diagram.
+Make every change first and build once at the end - `set-text` deliberately leaves the
+geometry stale, because a build per edit is a build wasted.
 
 ## Workflow
 
@@ -146,32 +134,16 @@ There is no add, no delete, no move: the file is the diagram.
 - [ ] 4. Revise with set-text and Edit, then build again
 ```
 
-**1. Understand it first.** Read the code, the docs, the description. This is the step
-that costs real effort and the only one that decides whether the diagram is any good.
-A node called "Service A" means it was skipped.
-
-**2. Write the file** with `Write`, in one pass, with the real content in it. Say what
+Step 1 is the one that costs real effort and the only one that decides whether the
+diagram is any good; a node called "Service A" means it was skipped. In step 2, say what
 each component *does*, not just its name - a card reading `## Auth` alone is a label,
 not a diagram.
 
-**3. Build, and read the map.** Build refuses to write on any error, so a canvas that
-builds is a canvas Obsidian will open intact. The map it prints on success is what you
-produced - you do not need to open the file to see it.
-
-**4. Revise.** `canvas set-text` for a card's words, `Edit` for everything else, then
-build. Check your work with `canvas print`, not with `grep` on the .canvas file: the map
-and `--all` answer in the ids you are working in, and the file answers in escaped JSON.
-`canvas export` renders a picture, but that is for the user, not for checking your own
-work: a picture tells you nothing you can act on.
-
 ## Choosing what goes on the canvas
-
-Everything below is judgement. For flags, ask the tool: `canvas build --help`.
 
 **Zones** earn their place when the grouping is part of the architecture - a trust
 boundary, a deployment unit, an ownership line. A zone that just says "the other four
-things" costs a box and says nothing. Build lays each zone out internally and then
-arranges the zones, so grouping genuinely changes the shape of the diagram.
+things" costs a box and says nothing.
 
 **Mermaid** goes in a text node as a fenced ` ```mermaid ` block and renders natively.
 Reach for it when the relationship is a *process* - a sequence, a state machine, a
@@ -189,18 +161,8 @@ right call when the ordering matters more than the components.
 | A sequence of steps | `linear` |
 
 `dagre`, `force` and `radial` read your edges. With no edges they have nothing to work
-with, so use `grid`.
-
-A flow runs top to bottom. `--direction BT` reads the same layering from the other end,
-for a diagram that builds upwards; there is no left-to-right, because an edge label is
-drawn horizontally however the edge runs, and only a vertical flow has room for it
-without special pleading. A canvas whose flow really is a pipeline is usually better as
-a mermaid node anyway.
-
-Card width is build's and it follows the text: a card wordy enough to become a tall
-column at the narrowest size gets a wider box until it reads as a card again. That is
-about the card, not about the canvas - the whole diagram may still come out tall, which
-is what a deep system looks like.
+with, so use `grid`. A flow runs top to bottom; `--direction BT` builds it upwards.
+There is no left-to-right.
 
 **Colour** is optional and means whatever you make it mean, as long as it is consistent
 within one canvas. Omit it for no colour.
@@ -244,7 +206,7 @@ the canvas lives inside a vault. The canvas itself is readable either way.
 
 `canvas export docs/payments.canvas` renders a PNG for the user to look at. Run it when
 they ask for one, and not otherwise - it writes an image file, and it tells you nothing
-about the diagram you could not get by reading the canvas.
+you could not get from `canvas print`.
 
 PNG needs `rsvg-convert`, `inkscape` or ImageMagick already installed. If none is
 present, say so and stop; do not install one or render some other way.
