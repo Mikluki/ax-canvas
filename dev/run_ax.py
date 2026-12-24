@@ -5,9 +5,8 @@
 # ///
 """run_ax.py - run the canvas skill against a task in a clean room, and keep the transcript.
 
-Repo infrastructure, not part of the tool. Where run_challenges.py measures the build,
-this measures the agent: given a task and the skill, how much attention does the tool
-cost before a diagram exists?
+Repo infrastructure, not part of the tool. It measures the agent, not the build: given
+a task and the skill, how much attention does the tool cost before a diagram exists?
 
     uv run --script dev/run_ax.py                     # every task, once
     uv run --script dev/run_ax.py pimi-native -n 5    # one task, five times

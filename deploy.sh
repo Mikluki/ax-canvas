@@ -14,7 +14,6 @@
 # Repo infrastructure lives in <repo>/dev/ and is never installed, which is why
 # scripts/ needs no exclusions. From a checkout:
 #     uv run --script dev/test_canvas.py
-#     uv run --script dev/run_challenges.py
 #
 # Requires: rsync, uv.
 set -euo pipefail
