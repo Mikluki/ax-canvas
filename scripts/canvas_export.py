@@ -15,7 +15,6 @@ PNG output shells out to whichever converter is already on the system
 
 Usage:
     canvas export docs/arch.canvas            -> docs/arch.png
-    canvas export docs/arch.canvas -d --open  dark, then hand it to the viewer
     canvas export docs/arch.canvas --svg      SVG instead of PNG
     canvas export docs/arch.canvas -s 4       force a scale factor
 
@@ -400,15 +399,6 @@ def fit_scale(w, h):
     return max(min(3.0, FIT_TARGET / longest), min(1.0, MAX_PX / longest))
 
 
-def open_file(path):
-    for tool in ("xdg-open", "open"):
-        if shutil.which(tool):
-            subprocess.Popen([tool, str(path)],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            return True
-    return False
-
-
 def fail(msg, as_json, code=1, **extra):
     if as_json:
         print(json.dumps({"success": False, "error": msg, **extra}, indent=2))
@@ -452,8 +442,6 @@ def main():
     ap.add_argument("-d", "--dark", action="store_true", help="dark palette")
     ap.add_argument("-s", "--scale", type=float, default=None,
                     help="PNG scale factor (default: fit, 1-3x)")
-    ap.add_argument("--open", dest="open_", action="store_true",
-                    help="open the result in the default viewer")
     ap.add_argument("--json", action="store_true", help="machine-readable output on stdout")
     args = ap.parse_args()
 
@@ -503,8 +491,6 @@ def main():
         result["height"] = int(h * scale)
 
     result["output"] = str(out)
-    if args.open_:
-        result["opened"] = open_file(out)
 
     if args.json:
         print(json.dumps(result, indent=2))
@@ -515,8 +501,6 @@ def main():
             f'{result["nodes"]} nodes, {result["edges"]} edges']
     if fmt == "png":
         bits.append(f'{result["scale"]}x via {result["converter"]}')
-    if args.open_ and not result["opened"]:
-        bits.append("no viewer found")
     print("  " + ", ".join(bits), file=sys.stderr)
     return 0
 

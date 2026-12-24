@@ -15,11 +15,18 @@ pass means the installed tool works and not merely that the modules import.
 """
 
 import json
+import os
+import queue
 import re
 import shutil
+import signal
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -154,6 +161,7 @@ def main():
         test_types(tmp)
         test_notes(tmp)
         test_tables(tmp)
+        test_open(tmp)
         test_examples(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -834,6 +842,101 @@ def test_tables(tmp):
     code, out, err = run("build", path)
     check("a line with pipes and no rule under it stays prose",
           code == 0 and json.loads(path.read_text())["nodes"][0]["width"] == 300, err.strip()[:120])
+
+
+def test_open(tmp):
+    section("OPEN")
+    code, out, _ = run("--help")
+    check("canvas --help lists open",
+          code == 0 and re.search(r"^  open\s", out, re.M) is not None, out.strip()[:300])
+
+    path = write(tmp / "open.canvas", sample("dagre"))
+    run("build", path)
+
+    # A free port is one the kernel just handed out and got back.
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+
+    # open holds until it is stopped, so run() would never return. It gets its own
+    # session because canvas.py execs uv, which runs the server as a child: a signal
+    # to the group reaches the server whatever stands between it and this process.
+    errors = tmp / "open.stderr"
+    with errors.open("w") as sink:
+        proc = subprocess.Popen(
+            ["uv", "run", "--script", str(CANVAS), "open", str(path),
+             "--no-browser", "--port", str(port)],
+            stdout=subprocess.PIPE, stderr=sink, text=True, start_new_session=True)
+    try:
+        # A pipe has no read timeout, so a thread does the reading and the wait is
+        # on the queue. None marks the end of the stream: the server died early.
+        lines = queue.Queue()
+
+        def pump():
+            for line in proc.stdout:
+                lines.put(line)
+            lines.put(None)
+
+        threading.Thread(target=pump, daemon=True).start()
+        url, seen = None, []
+        while url is None:
+            try:
+                line = lines.get(timeout=60)
+            except queue.Empty:
+                break
+            if line is None:
+                break
+            seen.append(line)
+            found = re.search(r"http://127\.0\.0\.1:\d+/", line)
+            url = found.group() if found else None
+        check("open prints the URL it serves", url == f"http://127.0.0.1:{port}/",
+              ("".join(seen) + errors.read_text()).strip()[:300])
+        if url is None:
+            return
+
+        # No proxy: a loopback URL handed to http_proxy never arrives.
+        fetch = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+
+        def get(route):
+            try:
+                with fetch(url.rstrip("/") + route, timeout=10) as reply:
+                    return reply.status, reply.read()
+            except urllib.error.HTTPError as exc:
+                return exc.code, b""
+            except OSError as exc:
+                return None, str(exc).encode()
+
+        status, body = get("/")
+        page = body.decode(errors="replace")
+        check("GET / is the page, titled with the canvas file's name",
+              status == 200 and "<html" in page and path.name in page,
+              f"{status}: {page[:160]}")
+        status, body = get("/__canvas_open__/canvas.json")
+        check("the canvas is served byte for byte",
+              status == 200 and body == path.read_bytes(), f"{status}: {len(body)} bytes")
+        status, body = get("/__canvas_open__/chimp.js")
+        check("the vendored viewer is served", status == 200 and len(body) > 0,
+              f"{status}: {len(body)} bytes")
+
+        # The page does not follow a rebuild, so a refresh has to: the file is read
+        # per request, never held from startup.
+        run("build", path, "--direction", "LR")
+        status, body = get("/__canvas_open__/canvas.json")
+        check("a rebuild is served on the next request, with no restart",
+              status == 200 and body == path.read_bytes() and b'"direction": "LR"' in body,
+              f"{status}: {len(body)} bytes")
+    finally:
+        os.killpg(proc.pid, signal.SIGTERM)
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+
+    # --svg, so that the only thing left to fail on is the flag and not a missing
+    # PNG converter.
+    code, out, err = run("export", path, "--svg", "--open")
+    check("export --open is gone", code != 0, f"exit {code}: {err.strip()[:120]}")
 
 
 def test_examples(tmp):

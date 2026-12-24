@@ -9,8 +9,9 @@ Dispatches to a sibling script and hands the process over with execvp, so
 stdout, stderr and the exit code pass through untouched.
 
     canvas build    <file.canvas> [--layout ...]   size, position, validate, write
-    canvas print    <file.canvas> [id ...]         the map, or the text of named nodes
     canvas set-text <file.canvas> <id>             replace one node's text, from stdin
+    canvas print    <file.canvas> [id ...]         the map, or the text of named nodes
+    canvas open     <file.canvas>                  in the browser: pan, zoom
     canvas export   <file.canvas>                  render to PNG or SVG
 
 A canvas is a path, not a name: `canvas build docs/payments.canvas`. There is no
@@ -25,20 +26,31 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 
-# subcommand -> (script, extra args, one-line summary)
-COMMANDS = {
-    "build":    ("canvas_build.py", [], "size, position and validate, then write"),
-    "print":    ("canvas_build.py", ["--dry-run"], "the map, or the text of named nodes"),
-    "set-text": ("canvas_set_text.py", [], "replace one node's text, read from stdin"),
-    "export":   ("canvas_export.py", [], "render to PNG or SVG"),
+# group -> subcommand -> (script, extra args, one-line summary). The groups are what
+# a command does to the canvas, and are the order the usage text lists them in.
+GROUPS = {
+    "write": {
+        "build":    ("canvas_build.py", [], "size, position and validate, then write"),
+        "set-text": ("canvas_set_text.py", [], "replace one node's text, read from stdin"),
+    },
+    "read": {
+        "print":    ("canvas_build.py", ["--dry-run"], "the map, or the text of named nodes"),
+    },
+    "view": {
+        "open":     ("canvas_open.py", [], "in the browser: pan, zoom, shows a rebuild on refresh"),
+        "export":   ("canvas_export.py", [], "to PNG or SVG"),
+    },
 }
+COMMANDS = {name: spec for group in GROUPS.values() for name, spec in group.items()}
 
 
 def usage():
     width = max(len(name) for name in COMMANDS)
-    lines = [f"  {name:<{width}}  {summary}" for name, (_, _, summary) in COMMANDS.items()]
+    blocks = ["\n".join([f" {group}"] + [f"  {name:<{width}}  {summary}"
+                                         for name, (_, _, summary) in commands.items()])
+              for group, commands in GROUPS.items()]
     return ("usage: canvas <command> <file.canvas> [options]\n\n"
-            + "\n".join(lines)
+            + "\n\n".join(blocks)
             + "\n\nA canvas is a path, not a name."
               "\n`canvas <command> --help` shows that command's own options.\n")
 

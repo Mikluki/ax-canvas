@@ -56,6 +56,8 @@ ln -sfn "$DEST/scripts/canvas.py" "$SHIM"
     || { echo "ERROR: 'canvas set-text' failed to start." >&2; exit 1; }
 "$SHIM" export --help >/dev/null \
     || { echo "ERROR: 'canvas export' failed to start." >&2; exit 1; }
+"$SHIM" open --help >/dev/null \
+    || { echo "ERROR: 'canvas open' failed to start." >&2; exit 1; }
 
 SMOKE="$(mktemp -d)"
 trap 'rm -rf "$SMOKE"' EXIT
@@ -94,6 +96,12 @@ fi
     || { echo "ERROR: references/canvas-spec.md did not install." >&2; exit 1; }
 [ -f "$DEST/references/examples.md" ] \
     || { echo "ERROR: references/examples.md did not install." >&2; exit 1; }
+# open serves these two at run time and --help reads neither, so the smoke test
+# above passes without them.
+for asset in chimp.js viewer.html; do
+    [ -f "$DEST/scripts/viewer/$asset" ] \
+        || { echo "ERROR: scripts/viewer/$asset did not install - 'canvas open' would serve nothing." >&2; exit 1; }
+done
 grep -q 'disable-model-invocation: true' "$DEST/SKILL.md" \
     || { echo "ERROR: SKILL.md lost disable-model-invocation - the skill would self-trigger." >&2; exit 1; }
 # The skill authors the canvas file itself, so these two are load-bearing, not incidental.

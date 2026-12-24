@@ -172,6 +172,10 @@ diagram is any good; a node called "Service A" means it was skipped. In step 2, 
 each component *does*, not just its name - a card reading `## Auth` alone is a label,
 not a diagram.
 
+After the first successful build of a new canvas, print `canvas open <path>` once, on its
+own line, for the user to copy. Do not run it, do not explain it, and do not repeat it on
+later builds.
+
 ## Saying what travels on an edge
 
 When the diagram is about what flows - a signal path, a data pipeline, a protocol - give

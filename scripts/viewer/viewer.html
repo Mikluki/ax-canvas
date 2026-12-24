@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>__TITLE__</title>
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; }
+  body { background: #fff; }
+  @media (prefers-color-scheme: dark) { body { background: #1e1e1e; } }
+  #err {
+    display: none; position: fixed; inset: 0; padding: 2rem;
+    font: 14px/1.5 ui-monospace, monospace; white-space: pre-wrap; color: #c33;
+  }
+</style>
+</head>
+<body>
+<pre id="err"></pre>
+<script type="module">
+import { JSONCanvasViewer, parser, fetchCanvas, Minimap, Controls }
+  from '__MOUNT__/chimp.js';
+
+// Wheel zoom. pointeract's plain-wheel step is `1 - zoomFactor/20 * deltaY`,
+// so the stock 0.1 halves the scale on a 100px notch. 0.02 makes it 10%.
+const ZOOM_FACTOR = 0.02;
+
+// Pan distances, as a fraction of the viewport, so a keypress covers the same
+// visual ground at any scale.
+const PAN = 0.15;
+const PAN_BIG = 0.45;
+const PAN_PAGE = 0.5;
+const ZOOM_STEP = 1.15;
+// In log-scale, one big step is ~2.9 small ones, near PAN_BIG/PAN.
+const ZOOM_STEP_BIG = 1.5;
+
+const dark = matchMedia('(prefers-color-scheme: dark)');
+
+try {
+  const viewer = new JSONCanvasViewer({
+    container: document.body,
+    canvas: await fetchCanvas('__MOUNT__/canvas.json'),
+    parser,
+    theme: dark.matches ? 'dark' : 'light',
+    pointeract: { zoomFactor: ZOOM_FACTOR },
+  }, [Minimap, Controls]);
+
+  dark.addEventListener('change', e => viewer.changeTheme(e.matches ? 'dark' : 'light'));
+
+  const vw = () => document.body.clientWidth;
+  const vh = () => document.body.clientHeight;
+  const centre = () => ({ x: vw() / 2, y: vh() / 2 });
+
+  // Where the viewport moves. viewer.pan shifts the canvas, so it takes the
+  // negation of these.
+  const motions = {
+    h: () => [-PAN * vw(), 0],
+    l: () => [PAN * vw(), 0],
+    k: () => [0, -PAN * vh()],
+    j: () => [0, PAN * vh()],
+    H: () => [-PAN_BIG * vw(), 0],
+    L: () => [PAN_BIG * vw(), 0],
+    K: () => [0, -PAN_BIG * vh()],
+    J: () => [0, PAN_BIG * vh()],
+  };
+
+  let count = '';
+  let pending = '';
+
+  // A count consumed is a count cleared, as in vim.
+  const take = () => {
+    const n = parseInt(count, 10) || 1;
+    count = '';
+    return Math.min(n, 500);
+  };
+  const move = (dx, dy) => viewer.pan({ x: -dx, y: -dy });
+  const typing = t =>
+    t instanceof HTMLElement &&
+    (t.isContentEditable || /^(input|textarea|select)$/i.test(t.tagName));
+
+  addEventListener('keydown', e => {
+    if (e.altKey || e.metaKey || typing(e.target)) return;
+    const key = e.key;
+
+    if (e.ctrlKey) {
+      if (key === 'd' || key === 'u') {
+        e.preventDefault();
+        move(0, (key === 'd' ? 1 : -1) * PAN_PAGE * vh() * take());
+      }
+      return;
+    }
+
+    // Digits build a count, except a leading 0, which is its own command.
+    if (/^[0-9]$/.test(key) && !(key === '0' && count === '')) {
+      count += key;
+      return;
+    }
+
+    if (pending === 'g') {
+      pending = '';
+      count = '';
+      if (key === 'g') {
+        e.preventDefault();
+        viewer.resetView();
+      }
+      return;
+    }
+    if (key === 'g') {
+      pending = 'g';
+      return;
+    }
+
+    if (key in motions) {
+      e.preventDefault();
+      const n = take();
+      const [dx, dy] = motions[key]();
+      move(dx * n, dy * n);
+      return;
+    }
+
+    switch (key) {
+      case 'o': case '+': case '=':
+        e.preventDefault(); viewer.zoom(ZOOM_STEP ** take(), centre()); break;
+      case 'i': case '-': case '_':
+        e.preventDefault(); viewer.zoom(ZOOM_STEP ** -take(), centre()); break;
+      case 'O':
+        e.preventDefault(); viewer.zoom(ZOOM_STEP_BIG ** take(), centre()); break;
+      case 'I':
+        e.preventDefault(); viewer.zoom(ZOOM_STEP_BIG ** -take(), centre()); break;
+      case '0':
+        e.preventDefault(); count = ''; viewer.zoomToScale(1, centre()); break;
+      case 'r':
+        e.preventDefault(); count = ''; viewer.resetView(); break;
+      case 'f':
+        e.preventDefault(); count = ''; viewer.toggleFullscreen(); break;
+      case 't':
+        e.preventDefault(); count = ''; viewer.changeTheme(); break;
+      case 'Escape':
+        count = ''; pending = ''; break;
+      default:
+        count = '';
+    }
+  });
+} catch (e) {
+  const el = document.getElementById('err');
+  el.style.display = 'block';
+  el.textContent = 'canvas open: failed to render\n\n' + (e && e.stack || e);
+}
+</script>
+</body>
+</html>

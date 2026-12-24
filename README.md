@@ -156,9 +156,15 @@ The corollary: "diagram this architecture" will not reach it. Type `/canvas`.
 ## Commands
 
 ```bash
+# write
 canvas build    <file.canvas> [--layout ...]   size, position, validate, write
-canvas print    <file.canvas> [id ...]         the map, or the text of named nodes
 canvas set-text <file.canvas> <id>             replace one node's text, from stdin
+
+# read
+canvas print    <file.canvas> [id ...]         the map, or the text of named nodes
+
+# view
+canvas open     <file.canvas>                  in the browser: pan, zoom
 canvas export   <file.canvas>                  render to PNG or SVG
 ```
 
@@ -187,6 +193,51 @@ the diagram rather than in its flow.
 
 Every command answers `--help`.
 
+## Open
+
+`canvas open` shows a canvas in the browser. No vault, no editor. It serves the file over
+a loopback HTTP server, opens the browser at it and holds until Ctrl-C: pan, zoom,
+minimap, markdown in text nodes, system light/dark.
+
+| flag | meaning |
+| --- | --- |
+| `--base DIR` | directory relative `file` node paths resolve against (default: the canvas file's directory) |
+| `--port N` | fixed port, instead of a free one |
+| `--no-browser` | print the URL, open nothing |
+
+The canvas is re-read on every request, so a rebuild shows up on browser refresh - no
+need to restart the server. The page does not follow rebuilds on its own: the viewer's
+`load` fits the whole canvas again, which would throw away the pan and zoom you had.
+
+Vim navigation. Motions take a count, so `12l` pans twelve steps right and `3o` zooms in
+three.
+
+| key | |
+| --- | --- |
+| `h` `j` `k` `l` | pan, 15% of the viewport |
+| `H` `J` `K` `L` | pan, 45% |
+| `Ctrl-d` `Ctrl-u` | half a screen down / up |
+| `o` `i` | zoom in / out about the centre, 15% a press (`+` `-` too) |
+| `O` `I` | zoom in / out, 50% a press |
+| `0` | zoom back to 1:1 |
+| `gg` or `r` | fit the whole canvas |
+| `f` | fullscreen |
+| `t` | light / dark |
+| `Esc` | drop a half-typed count |
+
+A bare `0` resets the zoom; a `0` after another digit is part of the count, as in vim.
+Keys are ignored while a text field has focus.
+
+Wheel zoom is `pointeract`'s, whose step is `1 - zoomFactor/20 * deltaY`. The stock
+`zoomFactor` of `0.1` halves the scale on a single 100px notch, which is unusable;
+`scripts/viewer/viewer.html` sets `0.02`, about 10% a notch. Lower it further there for
+finer steps. Inertia is not adjustable: `InteractionHandler` overwrites any `lubricator`
+option you pass, so glide-after-scroll would need a fork of the viewer.
+
+The server binds `127.0.0.1` and serves GET only, so nothing on the network can reach it
+and the canvas cannot be edited from the browser. The viewer is one vendored file with no
+imports - see `scripts/viewer/README.md` - so it works offline.
+
 ## Export
 
 `canvas export` renders to SVG with zero dependencies: no browser, no Playwright, no
@@ -201,7 +252,8 @@ It prints the output path on stdout and a one-line summary on stderr, so
 ## Requirements
 
 - [`uv`](https://docs.astral.sh/uv/) - the only hard requirement
-- [Obsidian](https://obsidian.md/) v1.1+ for viewing canvases
+- Optional: [Obsidian](https://obsidian.md/) v1.1+ - `canvas open` views a canvas
+  without it
 - Optional: `rsvg-convert`, `inkscape`, or ImageMagick for PNG export
 
 ## File structure
@@ -210,12 +262,14 @@ It prints the output path on stdout and a one-line summary on stderr, so
 deploy.sh                        Install to ~/.claude/skills/canvas + the canvas shim
 skills/canvas/SKILL.md           The single skill, /canvas
 skills/canvas/references/        examples, mermaid syntax, the JSON Canvas schema
-scripts/canvas.py                The `canvas` entry point: build | print | set-text | export
+scripts/canvas.py                The `canvas` entry point: build | set-text | print | open | export
 scripts/canvas_geom.py           Pure: sizing, the five layouts, group nesting
 scripts/canvas_check.py          Pure: the rules, split into errors and warnings
 scripts/canvas_types.py          Pure: the declared vocabulary - carriers, types, the key
 scripts/canvas_build.py          The only writer
 scripts/canvas_export.py         SVG/PNG export (dependency-free)
+scripts/canvas_open.py           The browser view: a read-only loopback server
+scripts/viewer/                  Its page and the vendored viewer library
 dev/test_canvas.py               The suite
 dev/run_challenges.py            Sweep of real canvases against their goldens
 ```
