@@ -13,7 +13,7 @@ here follows from that split, and the split follows from these.
 **Attention is the scarce resource.**
 Whatever an agent spends on operating a tool is not spent on the problem. The measure
 of a tool is how little of it you have to hold in mind while doing the actual work.
-Hence three commands, no DSL, and no flags on the common path.
+Hence five commands, no DSL, and no flags on the common path.
 
 **Script what an agent is bad at, not what it is slow at.**
 Agents are good at JSON, text, naming and structure. They are bad at arithmetic over
