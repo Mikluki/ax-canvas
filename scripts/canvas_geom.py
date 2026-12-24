@@ -64,16 +64,89 @@ EMPTY_GROUP_SIZE = (400, 240)
 
 ALGORITHMS = ("dagre", "grid", "radial", "linear", "force")
 
-# Vertical only. A horizontal flow has to fit each edge label into the channel
-# between two layers, where a vertical one lets the same label spread sideways
-# across the gap between columns and costs nothing to make legible. Until the
-# horizontal case is worth the machinery it takes to do properly, it is not here.
-DIRECTIONS = ("TB", "BT")
+# A vertical flow lets an edge label spread sideways across the gap between
+# columns, so it costs nothing to make legible. A horizontal one has to fit each
+# label into the channel between two layers, so there the channel is widened to
+# the longest label that crosses it - see _layout_dagre.
+DIRECTIONS = ("TB", "BT", "LR", "RL")
+
+# A node with one of these roles annotates the diagram rather than taking part
+# in it: a reference table, a legend. It is sized on its own, kept out of the
+# flow, and set down in a column beside it. "key" is the legend canvas_types
+# writes; here it is a note like any other.
+NOTE_ROLES = ("note", "key")
+
+# A markdown table is drawn as a grid, not as wrapped prose. A row is taller
+# than a text line because a cell carries its own padding, and a card holding a
+# table may grow past the reading ladder: a table that wraps is not a table.
+TABLE_ROW_H = 36
+TABLE_CELL_PAD = 24
+MAX_TABLE_W = 960
 
 
 def snap(value):
     """Round to the 20px grid."""
     return int(round(value / GRID) * GRID)
+
+
+def is_note(node):
+    """Whether a node annotates the diagram instead of flowing through it."""
+    return node.get("role") in NOTE_ROLES
+
+
+# ─────────────────────────────────────────── tables
+
+_TABLE_ROW = re.compile(r"^\s*\|.*\|\s*$")
+_TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
+
+
+def _cells(line):
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def blocks(text):
+    """Split markdown into runs of prose and tables, in order.
+
+    Returns [("text", [line, ...]) | ("table", header cells, [row cells, ...])].
+    A table is a row, then a rule of dashes, then rows: the same test a markdown
+    renderer applies, so a stray line with pipes in it stays prose.
+    """
+    out, prose = [], []
+    lines = (text or "").split("\n")
+    i = 0
+    while i < len(lines):
+        if (_TABLE_ROW.match(lines[i]) and i + 1 < len(lines)
+                and "-" in lines[i + 1] and _TABLE_RULE.match(lines[i + 1])):
+            if prose:
+                out.append(("text", prose))
+                prose = []
+            header, rows = _cells(lines[i]), []
+            i += 2
+            while i < len(lines) and _TABLE_ROW.match(lines[i]):
+                rows.append(_cells(lines[i]))
+                i += 1
+            out.append(("table", header, rows))
+            continue
+        prose.append(lines[i])
+        i += 1
+    if prose:
+        out.append(("text", prose))
+    return out
+
+
+def column_chars(header, rows):
+    """The widest cell in each column, in characters."""
+    count = max([len(header)] + [len(row) for row in rows])
+    widths = [1] * count
+    for row in [header] + rows:
+        for n, cell in enumerate(row):
+            widths[n] = max(widths[n], len(cell.replace("**", "").replace("`", "")))
+    return widths
+
+
+def table_width(header, rows):
+    """The card width a table needs to sit on one line per row."""
+    return sum(chars * CHAR_W + TABLE_CELL_PAD for chars in column_chars(header, rows)) + TEXT_PAD
 
 
 # ─────────────────────────────────────────── sizing
@@ -100,7 +173,7 @@ def size_for(node, card_width=None):
         fence = mermaid_block(text)
         if fence is not None:
             return _mermaid_size(text, fence)
-        width = snap(card_width or DEFAULT_TEXT_W)
+        width = max(snap(card_width or DEFAULT_TEXT_W), natural_width(text))
         return width, snap(text_height(text, width))
 
     if kind == "file":
@@ -149,9 +222,18 @@ def fit_width(nodes):
     The median, not the maximum: one unusually long card should not widen every
     other one. Nothing about the canvas as a whole is consulted, because nothing
     about it changes how a card reads.
+
+    A note is not a typical card - it is a reference table or a legend, long by
+    design - so it gets no vote here and is fitted on its own in arrange().
     """
     cards = [node.get("text") or "" for node in nodes
-             if node.get("type") == "text" and mermaid_block(node.get("text") or "") is None]
+             if node.get("type") == "text" and not is_note(node)
+             and mermaid_block(node.get("text") or "") is None]
+    return _fit(cards)
+
+
+def _fit(cards):
+    """The narrowest rung at which the median of these texts is not a column."""
     if not cards:
         return DEFAULT_TEXT_W
     for width in CARD_WIDTHS:
@@ -167,9 +249,29 @@ def wrapped_lines(text, width):
     return sum(max(1, -(-len(raw) // per_line)) for raw in (text or "").split("\n"))
 
 
+def natural_width(text):
+    """The least width this text can be shown at: its widest table, on the grid.
+
+    Zero for prose, which wraps to whatever it is given. Capped, because past
+    MAX_TABLE_W a wide table is better wrapped than followed off the screen.
+    """
+    widest = max((table_width(block[1], block[2])
+                  for block in blocks(text) if block[0] == "table"), default=0)
+    return int(math.ceil(min(widest, MAX_TABLE_W) / GRID) * GRID)
+
+
 def text_height(text, width):
-    """Height of a markdown card: wrapped lines x line height, plus padding."""
-    return max(snap(wrapped_lines(text, width) * LINE_H + TEXT_PAD), MIN_TEXT_H)
+    """Height of a markdown card: its prose wrapped and its tables row by row."""
+    height = 0.0
+    for block in blocks(text):
+        if block[0] == "text":
+            height += wrapped_lines("\n".join(block[1]), width) * LINE_H
+        else:
+            # A table wider than the card wraps inside its cells; count the
+            # lines that costs rather than pretend the rows stay one line tall.
+            folds = max(1, math.ceil(table_width(block[1], block[2]) / width))
+            height += (1 + len(block[2])) * TABLE_ROW_H * folds
+    return max(snap(height + TEXT_PAD), MIN_TEXT_H)
 
 
 # ─────────────────────────────────────────── layout primitives
@@ -305,14 +407,20 @@ def _layout_dagre(items, edges, opts):
         return box[i][0] if vertical else box[i][1]
 
     # Depth offsets: each layer clears the tallest (or widest) node in the one
-    # before, plus the channel its edges and their labels live in.
+    # before, plus the channel its edges and their labels live in. In a
+    # horizontal flow a label lies along the channel rather than across it, so
+    # the channel has to be as wide as the longest label that crosses it.
+    labels = {} if vertical else (opts.get("labels") or {})
     offsets, run = {}, 0.0
     depths = sorted(by_layer)
     for n, depth in enumerate(depths):
         offsets[depth] = run
         run += max(along(i) for i in by_layer[depth])
         if n + 1 < len(depths):
-            run += LAYER_GAP
+            crossing = [px for (a, b), px in labels.items()
+                        if a in layer and b in layer
+                        and {layer[a], layer[b]} == {depth, depths[n + 1]}]
+            run += max([LAYER_GAP] + [px + GAP for px in crossing])
 
     pos = {}
     for depth, row in by_layer.items():
@@ -597,10 +705,14 @@ def arrange(nodes, edges, algorithm, opts=None):
     card_width = fit_width(nodes)
 
     groups = [n for n in nodes if n.get("type") == "group"]
-    content = [n for n in nodes if n.get("type") != "group"]
+    notes = [n for n in nodes if n.get("type") != "group" and is_note(n)]
+    content = [n for n in nodes if n.get("type") != "group" and not is_note(n)]
 
     for node in content:
         node["width"], node["height"] = size_for(node, card_width)
+    for node in notes:
+        own = _fit([node.get("text") or ""]) if node.get("type") == "text" else None
+        node["width"], node["height"] = size_for(node, own)
 
     group_ids = {g["id"] for g in groups}
     members = {g["id"]: [] for g in groups}
@@ -612,7 +724,14 @@ def arrange(nodes, edges, algorithm, opts=None):
         else:
             loose.append(node)
 
-    pairs = [(e.get("fromNode"), e.get("toNode")) for e in edges if isinstance(e, dict)]
+    # An edge that touches a note is drawn, but a note is not in the flow, so
+    # the edge gets no say in it.
+    flowing = {n["id"] for n in content}
+    wired = [e for e in edges if isinstance(e, dict)
+             and e.get("fromNode") in flowing and e.get("toNode") in flowing]
+    pairs = [(e.get("fromNode"), e.get("toNode")) for e in wired]
+    label_px = {(e.get("fromNode"), e.get("toNode")): len(str(e["label"])) * CHAR_W + GRID
+                for e in wired if e.get("label")}
 
     # 1. Lay out each group's members among themselves, then size the group box.
     local = {}
@@ -623,7 +742,7 @@ def arrange(nodes, edges, algorithm, opts=None):
             continue
         ids = {m["id"] for m in mine}
         inner = [(a, b) for a, b in pairs if a in ids and b in ids]
-        pos, ok = _run(algorithm, mine, inner, opts)
+        pos, ok = _run(algorithm, mine, inner, {**opts, "labels": label_px})
         if not ok:
             problems.append(
                 f"could not separate the nodes in group '{group['id']}' with "
@@ -643,15 +762,18 @@ def arrange(nodes, edges, algorithm, opts=None):
     supers = [{"id": g["id"], "width": g["width"], "height": g["height"]} for g in groups]
     supers += [{"id": n["id"], "width": n["width"], "height": n["height"]} for n in loose]
 
-    seen, super_edges = set(), []
+    seen, super_edges, super_px = set(), [], {}
     for a, b in pairs:
         la, lb = lift.get(a, a), lift.get(b, b)
-        if la == lb or (la, lb) in seen:
+        if la == lb:
+            continue
+        super_px[(la, lb)] = max(super_px.get((la, lb), 0), label_px.get((a, b), 0))
+        if (la, lb) in seen:
             continue
         seen.add((la, lb))
         super_edges.append((la, lb))
 
-    top, ok = _run(algorithm, supers, super_edges, opts)
+    top, ok = _run(algorithm, supers, super_edges, {**opts, "labels": super_px})
     if not ok:
         problems.append(
             f"could not separate the top-level boxes with '{algorithm}' - try grid")
@@ -685,5 +807,15 @@ def arrange(nodes, edges, algorithm, opts=None):
         bottom = max(n["y"] + n["height"] for n in mine) + GROUP_PAD
         group["width"] = snap(max(group["width"], right - group["x"] + GRID))
         group["height"] = snap(max(group["height"], bottom - group["y"] + GRID))
+
+    # 5. Notes go in a column beside the diagram, in the order they were written.
+    #    Beside rather than below: a flow grows downwards as it is extended, and
+    #    a reference card should not move every time a step is added.
+    placed = groups + content
+    x = snap(max(n["x"] + n["width"] for n in placed) + LAYER_GAP) if placed else 0
+    y = min((n["y"] for n in placed), default=0)
+    for note in notes:
+        note["x"], note["y"] = x, snap(y)
+        y += note["height"] + GAP
 
     return problems

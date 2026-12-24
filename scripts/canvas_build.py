@@ -34,6 +34,7 @@ from pathlib import Path
 
 import canvas_check
 import canvas_geom as geom
+import canvas_types
 
 DEFAULT_LAYOUT = "dagre"
 
@@ -57,6 +58,11 @@ KNOB_DEFAULTS = {
     "direction": "TB", "columns": "auto", "axis": "horizontal",
     "center": "auto", "iterations": 100,
 }
+# What a canvas declares about the values on its edges - see canvas_types. Kept
+# with the shape controls at the head of the file, because an edge's "type" is
+# unreadable until you have seen what the names mean.
+VOCABULARY = ("carriers", "dims", "types")
+
 # Where "src" media is copied to, beside the canvas. A relative path keeps the
 # canvas readable on its own; Obsidian resolves file nodes against the vault
 # root, so this only renders in-app when the canvas lives inside one.
@@ -195,10 +201,19 @@ def measure(path):
 
 def normalise_colours(data):
     """Coerce integer colors to the strings JSON Canvas specifies."""
-    for item in list(data.get("nodes", [])) + list(data.get("edges", [])):
-        if isinstance(item, dict) and isinstance(item.get("color"), int) \
-                and not isinstance(item["color"], bool):
+    def is_int(value):
+        return isinstance(value, int) and not isinstance(value, bool)
+
+    declared = [entry for key in ("carriers", "types") if isinstance(data.get(key), dict)
+                for entry in data[key].values()]
+    for item in list(data.get("nodes", [])) + list(data.get("edges", [])) + declared:
+        if isinstance(item, dict) and is_int(item.get("color")):
             item["color"] = str(item["color"])
+    # The short form of a carrier is its colour alone.
+    if isinstance(data.get("carriers"), dict):
+        for name, value in data["carriers"].items():
+            if is_int(value):
+                data["carriers"][name] = str(value)
 
 
 def first_line(node):
@@ -221,7 +236,7 @@ def columns(rows):
             for row in rows]
 
 
-def flow(content, edges, layout, centre=None):
+def flow(content, edges, layout, centre=None, notes=()):
     """The nodes in the order the layout puts them, each followed by what it points at.
 
     One section rather than a node list and an edge list, because the question
@@ -273,7 +288,8 @@ def flow(content, edges, layout, centre=None):
     # An edge leaving a node that does not exist has nowhere to nest, and build
     # refuses to write one - but print reads whatever is on disk, so it says so
     # rather than dropping the edge and looking like the file is fine.
-    stray = [e for e in edges if isinstance(e, dict) and str(e.get("fromNode")) not in node]
+    known = set(node) | {str(n.get("id")) for n in notes}
+    stray = [e for e in edges if isinstance(e, dict) and str(e.get("fromNode")) not in known]
     if stray:
         out.append("  from a node that does not exist:")
         out += [f"        {e.get('fromNode')} -> {e.get('toNode')}" for e in stray]
@@ -293,7 +309,8 @@ def describe(data, canvas_path, built=True):
     """
     nodes, edges = data.get("nodes", []), data.get("edges", [])
     zones = [n for n in nodes if n.get("type") == "group"]
-    content = [n for n in nodes if n.get("type") != "group"]
+    notes = [n for n in nodes if n.get("type") != "group" and geom.is_note(n)]
+    content = [n for n in nodes if n.get("type") != "group" and not geom.is_note(n)]
 
     layout = data.get("layout", DEFAULT_LAYOUT)
     head = f"{canvas_path}  {layout}"
@@ -314,9 +331,34 @@ def describe(data, canvas_path, built=True):
 
     if content:
         centre = data.get("center") if layout == "radial" else None
-        out += [""] + flow(content, edges, layout, centre)
+        out += [""] + flow(content, edges, layout, centre, notes)
 
-    out += ["", f"{len(content)} nodes, {len(edges)} edges, {len(zones)} zones"]
+    if notes:
+        out += ["", "NOTES  id / role / chars / first line  (beside the flow, not in it)"]
+        rows = columns([
+            (str(n.get("id")), str(n.get("role")),
+             f'{len(n["text"])}ch' if isinstance(n.get("text"), str) else "-",
+             f'"{first_line(n)}"')
+            for n in notes])
+        for row, note in zip(rows, notes):
+            out.append(row)
+            for edge in edges:
+                if isinstance(edge, dict) and str(edge.get("fromNode")) == str(note.get("id")):
+                    label = f'  "{edge["label"]}"' if edge.get("label") else ""
+                    out.append(f"        -> {edge.get('toNode')}{label}")
+
+    declared = canvas_types.types(data)
+    if declared:
+        used = canvas_types.usage(data)
+        out += ["", "TYPES  name / carrier / edges / what a value is"] + columns([
+            (name, str(entry["carrier"] or "-"), str(used[name]),
+             f'"{first_line({"text": entry["doc"] or ""})}"')
+            for name, entry in declared.items()])
+
+    counts = f"{len(content)} nodes, {len(edges)} edges, {len(zones)} zones"
+    if notes:
+        counts += f", {len(notes)} notes"
+    out += ["", counts]
     return "\n".join(out)
 
 
@@ -382,7 +424,7 @@ def order_keys(data):
     thousand lines of nodes, and keep the order fixed so a rebuild is not a diff.
     """
     out = {}
-    for key in ["layout", *KNOBS]:
+    for key in ["layout", *KNOBS, *VOCABULARY]:
         if key in data:
             out[key] = data[key]
     for key in ("nodes", "edges"):
@@ -391,6 +433,41 @@ def order_keys(data):
     for key, value in data.items():
         out.setdefault(key, value)
     return out
+
+
+def route_loops(data, layout, knobs):
+    """Send every loop-closing edge round the flow instead of back through it.
+
+    A cut edge runs against the flow, so the straight path between its ends lies
+    along the forward edges and across their labels. Leaving and arriving on the
+    side the flow does not use takes it round the outside. The sides are written
+    as plain JSON Canvas, so every viewer draws the same route.
+
+    "cut" is recorded with them, and it is the record of ownership: an edge that
+    stops closing a loop gives its sides back, and an edge that never closed one
+    keeps whatever sides its author wrote.
+    """
+    if layout == "dagre":
+        side = "bottom" if knobs.get("direction") in ("LR", "RL") else "left"
+    elif layout == "linear":
+        side = "left" if knobs.get("axis") == "vertical" else "bottom"
+    else:
+        side = None
+
+    cut = set()
+    if side:
+        ids = [n["id"] for n in data["nodes"]
+               if n.get("type") != "group" and not geom.is_note(n)]
+        pairs = [(e.get("fromNode"), e.get("toNode")) for e in data["edges"]]
+        _, cut, _ = geom.structure(ids, pairs, layout)
+
+    for edge in data["edges"]:
+        if (edge.get("fromNode"), edge.get("toNode")) in cut:
+            edge["fromSide"] = edge["toSide"] = side
+            edge["cut"] = True
+        elif edge.pop("cut", None):
+            edge.pop("fromSide", None)
+            edge.pop("toSide", None)
 
 
 def build(canvas_path, algorithm=None, flags=None, keep_positions=False):
@@ -408,6 +485,10 @@ def build(canvas_path, algorithm=None, flags=None, keep_positions=False):
         errors = media_errors + errors
     if errors:
         return None, errors, warnings
+
+    # Before the layout: a typed edge's label is derived here, and a horizontal
+    # flow sizes its channels from the labels.
+    canvas_types.apply(data)
 
     layout = algorithm or data.get("layout") or DEFAULT_LAYOUT
     if layout not in geom.ALGORITHMS:
@@ -431,6 +512,7 @@ def build(canvas_path, algorithm=None, flags=None, keep_positions=False):
         problems = geom.arrange(nodes, data["edges"], layout, knobs)
         if problems:
             return None, problems, warnings
+        route_loops(data, layout, knobs)
 
     # Groups first: array order is render order, and a zone has to sit behind.
     data["nodes"] = ([n for n in nodes if n.get("type") == "group"]
@@ -507,7 +589,8 @@ def main():
     p.add_argument("--layout", choices=geom.ALGORITHMS,
                    help="override the canvas's own 'layout', and record it")
     p.add_argument("--direction", choices=geom.DIRECTIONS,
-                   help="flow direction for dagre, and record it (default TB)")
+                   help="flow direction for dagre, and record it (default TB); "
+                        "LR and RL run sideways")
     p.add_argument("--columns", type=int, help="columns for grid, and record it")
     p.add_argument("--axis", choices=["horizontal", "vertical"],
                    help="axis for linear, and record it (default horizontal)")

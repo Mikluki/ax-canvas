@@ -150,6 +150,10 @@ def main():
         test_set_text(tmp)
         test_shape(tmp)
         test_cycles(tmp)
+        test_horizontal(tmp)
+        test_types(tmp)
+        test_notes(tmp)
+        test_tables(tmp)
         test_examples(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -424,14 +428,11 @@ def test_flags(tmp):
     check("--layout overrides and is recorded",
           code == 0 and json.loads(path.read_text())["layout"] == "grid", err.strip())
 
-    for direction in ("TB", "BT"):
+    for direction in ("TB", "BT", "LR", "RL"):
         path = write(tmp / f"dir-{direction}.canvas", sample("dagre", zones=False))
         code, out, err = run("build", path, "--direction", direction)
         check(f"--direction {direction}", code == 0 and not overlapping(json.loads(path.read_text())),
               err.strip())
-
-    code, out, err = run("build", path, "--direction", "LR")
-    check("a horizontal flow is not offered", code != 0, out.strip()[:80])
 
     path = write(tmp / "cols.canvas", sample("grid", zones=False))
     code, out, err = run("build", path, "--columns", "2")
@@ -626,6 +627,213 @@ def test_cycles(tmp):
           len({n["y"] for n in data["nodes"]}) <= 5,
           f'{len({n["y"] for n in data["nodes"]})} rows')
     check("a cycle does not overlap", overlapping(data) is None)
+
+
+def typed():
+    """A three-step loop with a declared vocabulary, a key and a reference note."""
+    return {
+        "layout": "dagre",
+        "carriers": {"light": "2", "analog": 4, "digital": {"color": "5", "doc": "bits"}},
+        "dims": {"n": "one per node"},
+        "types": {"bit": {"carrier": "digital", "doc": "0 or 1"},
+                  "level": {"carrier": "light", "doc": "a non-negative real"},
+                  "real": {"carrier": "analog", "doc": "a signed real"},
+                  "plain": "a type with no carrier"},
+        "nodes": [
+            {"id": "ctl", "type": "text", "carrier": "digital", "text": "## Control\n\nHolds the state."},
+            {"id": "mod", "type": "text", "carrier": "light", "text": "## Modulators\n\nGate the light."},
+            {"id": "det", "type": "text", "carrier": "analog", "text": "## Detectors\n\nSum the light."},
+            {"id": "key", "type": "text", "role": "key"},
+            {"id": "ref", "type": "text", "role": "note",
+             "text": "## Moves\n\n| Move | Types | Done by |\n|---|---|---|\n"
+                     "| gate | bit x level -> level | modulator |\n"
+                     "| detect | level -> real | photodiode |"}],
+        "edges": [
+            {"fromNode": "ctl", "toNode": "mod", "data": "mask", "type": "bit[n]", "when": "per slot"},
+            {"fromNode": "mod", "toNode": "det", "data": "beams", "type": "level[2 x n]"},
+            {"fromNode": "det", "toNode": "ctl", "type": "real[n]"}]}
+
+
+def test_horizontal(tmp):
+    section("HORIZONTAL FLOW")
+    data = typed()
+    data["direction"] = "LR"
+    path = write(tmp / "lr.canvas", data)
+    code, out, err = run("build", path)
+    built = json.loads(path.read_text())
+    node = {n["id"]: n for n in built["nodes"]}
+    check("an LR flow builds", code == 0 and overlapping(built) is None, err.strip()[:160])
+    check("it runs left to right",
+          node["ctl"]["x"] < node["mod"]["x"] < node["det"]["x"]
+          and node["ctl"]["y"] == node["mod"]["y"] == node["det"]["y"])
+    gap = node["mod"]["x"] - (node["ctl"]["x"] + node["ctl"]["width"])
+    label = "mask : bit[n], per slot"
+    check("the channel is wide enough for the label that crosses it",
+          gap >= len(label) * 7.5, f"{gap}px for {len(label)} characters")
+    before = path.read_text()
+    run("build", path)
+    check("an LR build is idempotent", path.read_text() == before)
+
+    edge = [e for e in built["edges"] if e["fromNode"] == "det"][0]
+    check("the loop-closing edge is sent round the bottom of an LR flow",
+          edge.get("fromSide") == edge.get("toSide") == "bottom" and edge.get("cut") is True,
+          str(edge))
+    run("build", path, "--direction", "TB")
+    edge = [e for e in json.loads(path.read_text())["edges"] if e["fromNode"] == "det"][0]
+    check("and round the left of a TB one",
+          edge.get("fromSide") == edge.get("toSide") == "left", str(edge))
+
+    # An edge that stops closing a loop gives its sides back; one that never
+    # closed a loop keeps the sides its author wrote.
+    data = json.loads(path.read_text())
+    data["edges"] = [e for e in data["edges"] if e["fromNode"] != "mod"]
+    data["edges"][0]["fromSide"] = "right"
+    write(path, data)
+    run("build", path)
+    edges = {e["fromNode"]: e for e in json.loads(path.read_text())["edges"]}
+    check("an edge that no longer closes a loop gives its sides back",
+          "fromSide" not in edges["det"] and "cut" not in edges["det"], str(edges["det"]))
+    check("an authored side on an ordinary edge is kept",
+          edges["ctl"].get("fromSide") == "right", str(edges["ctl"]))
+
+    code, out, err = run("export", path, "--svg", "-o", tmp / "lr.svg")
+    check("a canvas with routed edges exports", code == 0, err.strip()[:160])
+
+
+def test_types(tmp):
+    section("TYPES")
+    path = write(tmp / "typed.canvas", typed())
+    code, out, err = run("build", path)
+    check("a typed canvas builds", code == 0, err.strip()[:200])
+    built = json.loads(path.read_text())
+    edges = {e["fromNode"]: e for e in built["edges"]}
+    node = {n["id"]: n for n in built["nodes"]}
+    check("an edge's label is written from data, type and when",
+          edges["ctl"]["label"] == "mask : bit[n], per slot", edges["ctl"].get("label"))
+    check("a type with no data is its own label", edges["det"]["label"] == "real[n]")
+    check("an edge takes its carrier's colour",
+          (edges["ctl"]["color"], edges["mod"]["color"], edges["det"]["color"]) == ("5", "2", "4"),
+          str([e.get("color") for e in built["edges"]]))
+    check("an integer colour in a declaration is coerced", built["carriers"]["analog"] == "4")
+    check("a node takes its carrier's colour", node["mod"]["color"] == "2")
+    check("the vocabulary sits at the head of the file",
+          list(built)[:4] == ["layout", "carriers", "dims", "types"], str(list(built)))
+    check("the map lists the types and how many edges carry each",
+          "TYPES" in out and re.search(r"bit\s+digital\s+1", out) is not None, out[-400:])
+    check("the map shows the derived label", '"mask : bit[n], per slot"' in out)
+
+    key = node["key"]["text"]
+    check("the key is written from the declarations",
+          "**bit** - 0 or 1" in key and "### light (orange)" in key
+          and "**[n]** - one per node" in key, key)
+    check("a carrier's own doc heads its section", "### digital (blue) - bits" in key, key)
+    check("a type with no carrier is still in the key", "**plain**" in key, key)
+
+    before = path.read_text()
+    run("build", path)
+    check("a typed build is idempotent", path.read_text() == before)
+
+    # The declaration is the only place a colour is decided.
+    data = json.loads(before)
+    data["edges"][0]["color"] = "1"
+    data["edges"][0]["label"] = "hand-written"
+    data["carriers"]["digital"] = "6"
+    write(path, data)
+    run("build", path)
+    edge = json.loads(path.read_text())["edges"][0]
+    check("a typed edge's label and colour are build's, not the author's",
+          (edge["label"], edge["color"]) == ("mask : bit[n], per slot", "6"), str(edge))
+
+    def refused(name, mutate, needle):
+        data = typed()
+        mutate(data)
+        path = write(tmp / "bad-type.canvas", data)
+        code, out, err = run("build", path)
+        check(name, code != 0 and needle in err, err.strip()[:200])
+
+    refused("an undeclared type is an error",
+            lambda d: d["edges"][0].update(type="photon[n]"), "'photon' is not declared")
+    refused("an undeclared shape symbol is an error",
+            lambda d: d["edges"][0].update(type="bit[m]"), "'m' is not declared in 'dims'")
+    refused("an undeclared carrier on a type is an error",
+            lambda d: d["types"]["bit"].update(carrier="sound"), "carrier 'sound'")
+    refused("an undeclared carrier on a node is an error",
+            lambda d: d["nodes"][0].update(carrier="sound"), "carrier 'sound'")
+    refused("a carrier needs a real colour",
+            lambda d: d["carriers"].update(light="orange"), "carrier 'light'")
+    refused("an unknown role is an error",
+            lambda d: d["nodes"][0].update(role="legend"), "role 'legend'")
+    refused("a note cannot sit in a zone",
+            lambda d: (d["nodes"].insert(0, {"id": "z", "type": "group", "label": "Z"}),
+                       d["nodes"][-1].update(group="z")), "outside every zone")
+
+    # An untyped canvas is untouched by any of this.
+    path = write(tmp / "untyped.canvas", sample("dagre"))
+    code, out, err = run("build", path)
+    check("a canvas that declares nothing has no TYPES or NOTES section",
+          code == 0 and "TYPES" not in out and "NOTES" not in out, out[-200:])
+    check("and its count line is unchanged", out.strip().endswith("6 nodes, 6 edges, 2 zones"),
+          out.strip()[-60:])
+
+
+def test_notes(tmp):
+    section("NOTES")
+    path = write(tmp / "notes.canvas", typed())
+    code, out, err = run("build", path)
+    built = json.loads(path.read_text())
+    node = {n["id"]: n for n in built["nodes"]}
+    flowing = [node[i] for i in ("ctl", "mod", "det")]
+    right = max(n["x"] + n["width"] for n in flowing)
+    check("notes sit beside the flow", node["key"]["x"] > right and node["ref"]["x"] > right,
+          f'{node["key"]["x"]} vs {right}')
+    check("and stack in the order written", node["key"]["y"] < node["ref"]["y"])
+    check("a note does not overlap anything", overlapping(built) is None, str(overlapping(built)))
+    check("the map lists notes apart from the flow",
+          "NOTES" in out and "orphan" not in out and "3 nodes, 3 edges, 0 zones, 2 notes" in out,
+          out[-300:])
+
+    # A note changes nothing about the flow it annotates.
+    bare = typed()
+    bare["nodes"] = [n for n in bare["nodes"] if "role" not in n]
+    other = write(tmp / "bare.canvas", bare)
+    run("build", other)
+    plain = {n["id"]: n for n in json.loads(other.read_text())["nodes"]}
+    check("adding notes moves no card in the flow",
+          all((plain[i]["x"], plain[i]["y"], plain[i]["width"]) ==
+              (node[i]["x"], node[i]["y"], node[i]["width"]) for i in ("ctl", "mod", "det")))
+
+    data = typed()
+    data["edges"].append({"fromNode": "ref", "toNode": "mod", "label": "explains"})
+    path = write(tmp / "note-edge.canvas", data)
+    code, out, err = run("build", path)
+    again = {n["id"]: n for n in json.loads(path.read_text())["nodes"]}
+    check("an edge from a note is drawn but gets no say in the flow",
+          code == 0 and again["mod"]["y"] == node["mod"]["y"] and '-> mod  "explains"' in out,
+          err.strip()[:160] or out[-300:])
+
+
+def test_tables(tmp):
+    section("TABLES")
+    path = write(tmp / "table.canvas", typed())
+    run("build", path)
+    node = {n["id"]: n for n in json.loads(path.read_text())["nodes"]}
+    widest = len("bit x level -> level") + len("detect") + len("photodiode")
+    check("a card holding a table is wide enough for a row on one line",
+          node["ref"]["width"] >= widest * 7.5, f'{node["ref"]["width"]}')
+    code, out, err = run("export", path, "--svg", "-o", tmp / "table.svg")
+    svg = (tmp / "table.svg").read_text() if code == 0 else ""
+    check("export draws the table as cells, not as pipes",
+          code == 0 and ">photodiode<" in svg and "|" not in svg, err.strip()[:160])
+    check("export draws a note with a dashed border", "stroke-dasharray" in svg)
+    check("export gives a coloured edge an arrowhead of its own colour",
+          svg.count("<marker ") == 3, f'{svg.count("<marker ")} markers')
+
+    prose = {"layout": "grid", "nodes": [
+        {"id": "p", "type": "text", "text": "## Not a table\n\na | b | c\nplain words"}], "edges": []}
+    path = write(tmp / "pipes.canvas", prose)
+    code, out, err = run("build", path)
+    check("a line with pipes and no rule under it stays prose",
+          code == 0 and json.loads(path.read_text())["nodes"][0]["width"] == 300, err.strip()[:120])
 
 
 def test_examples(tmp):

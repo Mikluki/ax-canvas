@@ -9,7 +9,8 @@ mean it will open fine but read badly. The split matters: an error stops a build
 a warning is advice.
 """
 
-from canvas_geom import DIRECTIONS, GRID
+import canvas_types
+from canvas_geom import DIRECTIONS, GRID, NOTE_ROLES
 
 VALID_TYPES = {"text", "file", "link", "group"}
 VALID_COLORS = {"1", "2", "3", "4", "5", "6"}
@@ -95,7 +96,22 @@ def check_source(data):
                 f"{', '.join(sorted(VALID_TYPES))} and silently drops the rest")
             continue
 
-        if kind == "text":
+        role = node.get("role")
+        if role is not None:
+            if role not in NOTE_ROLES:
+                errors.append(f"node '{nid}' has role {role!r}; "
+                              f"use one of {', '.join(NOTE_ROLES)}, or leave it out")
+            elif kind == "group":
+                errors.append(f"group '{nid}' declares a 'role'; a zone cannot be a note")
+            elif role == canvas_types.KEY_ROLE and kind != "text":
+                errors.append(f"node '{nid}' is a key, and a key is a text node: "
+                              f"build writes its text from 'types'")
+            elif node.get("group") is not None:
+                errors.append(f"note '{nid}' declares 'group'; a note sits beside "
+                              f"the diagram, outside every zone")
+
+        # A key's text is build's to write, so there is nothing to ask of it here.
+        if kind == "text" and role != canvas_types.KEY_ROLE:
             if "text" not in node:
                 errors.append(f"text node '{nid}' has no 'text'")
             elif not str(node.get("text") or "").strip():
@@ -166,6 +182,10 @@ def check_source(data):
             if value is not None and value not in VALID_ENDS:
                 warnings.append(f"edge '{eid}' has {field}='{value}'")
         errors.extend(_colour_problems(f"edge {eid}", edge.get("color")))
+
+    type_errors, type_warnings = canvas_types.check(data)
+    errors.extend(type_errors)
+    warnings.extend(type_warnings)
 
     content = [n for n in nodes if isinstance(n, dict) and n.get("type") != "group"]
     if len(content) > BUSY_NODES:

@@ -31,6 +31,18 @@ Aligns with [JSON Canvas 1.0](https://jsoncanvas.org/spec/1.0/).
   algorithm's knobs. Build reads them from here and records whichever the flags set,
   so a layout decision survives into the next session.
 
+- **`carriers`, `dims`, `types`** at the top level are the canvas's own vocabulary for
+  what its edges carry. A carrier is a colour (`"2"`) or `{"color", "doc"}`; a type is a
+  sentence or `{"carrier", "color", "doc"}`; a dim is a sentence.
+- **`type`, `data`, `when`** on an edge say what it carries. `type` is a declared name
+  with an optional shape, `bit[n]`. Build writes the edge's `label` and `color` from
+  them and overwrites whatever was there.
+- **`carrier`** on a node names a declared carrier; build writes the node's `color`.
+- **`role`** on a content node is `"note"` or `"key"`. Either keeps the node out of the
+  layout's flow and beside the diagram; a key's `text` is written by build from `types`.
+- **`cut`** on an edge is build's record that the edge closes a loop and that the
+  `fromSide` and `toSide` beside it are build's. Do not write it.
+
 None are in the JSON Canvas spec, which is silent on unknown fields. Obsidian
 1.13 preserves them: it captures every field it does not recognise into an
 `unknownData` bag on load and spreads that back on save, at node, edge and
@@ -153,11 +165,11 @@ Connections between nodes. Rendered as Bezier curves by default.
 
 | Field | Values | Default | Notes |
 |-------|--------|---------|-------|
-| `fromSide` / `toSide` | `"top"` `"bottom"` `"left"` `"right"` | auto-calculated | Omit for better auto-routing |
+| `fromSide` / `toSide` | `"top"` `"bottom"` `"left"` `"right"` | auto-calculated | Omit for better auto-routing. Build sets both on an edge that closes a loop, to send it round the flow; `canvas export` honours them |
 | `fromEnd` | `"none"` `"arrow"` | `"none"` | End-cap on source side |
 | `toEnd` | `"none"` `"arrow"` | `"arrow"` | End-cap on target side (asymmetric default!) |
-| `label` | string | - | Text shown on the edge |
-| `color` | `"1"`-`"6"` or hex | - | Edge color |
+| `label` | string | - | Text shown on the edge. Build's on an edge with a `type` |
+| `color` | `"1"`-`"6"` or hex | - | Edge color. Build's on an edge with a `type` |
 
 ---
 

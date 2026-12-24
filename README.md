@@ -166,7 +166,7 @@ A canvas is a path, not a name. There is no canvas directory, no vault detection
 nothing resolved by search - which is also why there is no `ls`: `ls *.canvas` already
 works.
 
-Layouts: `dagre` (`--direction TB|BT`, vertical only), `force` (`--iterations`), `radial`
+Layouts: `dagre` (`--direction TB|BT|LR|RL`), `force` (`--iterations`), `radial`
 (`--center`), `grid` (`--columns`), `linear` (`--axis`). Every knob is recorded in the
 canvas beside `layout`, so a flag is a decision that survives the session rather than
 one run's geometry with nothing left saying why. Groups are laid out hierarchically - members are
@@ -174,13 +174,24 @@ arranged among themselves, the group becomes a box, and the boxes are arranged w
 edges lifted to group level - so zones shape the diagram instead of being drawn around
 it afterwards, and they never overlap.
 
+A flow that runs sideways widens each gap to the longest label crossing it. An edge that
+closes a loop is sent round the outside of the flow: build writes its `fromSide` and
+`toSide`, and marks it `cut`.
+
+A canvas can declare what its edges carry. `carriers`, `types` and `dims` at the top
+level are the canvas's own vocabulary - nothing is built in - and an edge then names a
+`type`, as in `bit[n]`. Build writes the edge's label and colour from the declaration
+and refuses a name that was never declared. A node with `"role": "key"` is the legend,
+written from the same declarations; `"role": "note"` is any other card that sits beside
+the diagram rather than in its flow.
+
 Every command answers `--help`.
 
 ## Export
 
 `canvas export` renders to SVG with zero dependencies: no browser, no Playwright, no
-network. Groups, cards, markdown headings, bullets, edges, arrowheads and edge labels
-all render. PNG shells out to whichever converter you already have (`rsvg-convert`,
+network. Groups, cards, markdown headings, bullets, tables, edges, arrowheads and edge
+labels all render; a note gets a dashed border. PNG shells out to whichever converter you already have (`rsvg-convert`,
 `inkscape`, or ImageMagick). Mermaid nodes export as their source text, since rendering
 Mermaid needs a JS engine.
 
@@ -202,6 +213,7 @@ skills/canvas/references/        examples, mermaid syntax, the JSON Canvas schem
 scripts/canvas.py                The `canvas` entry point: build | print | set-text | export
 scripts/canvas_geom.py           Pure: sizing, the five layouts, group nesting
 scripts/canvas_check.py          Pure: the rules, split into errors and warnings
+scripts/canvas_types.py          Pure: the declared vocabulary - carriers, types, the key
 scripts/canvas_build.py          The only writer
 scripts/canvas_export.py         SVG/PNG export (dependency-free)
 dev/test_canvas.py               The suite

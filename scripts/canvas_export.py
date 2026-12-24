@@ -6,7 +6,8 @@
 """canvas_export.py - Render an Obsidian Canvas to a PNG (or SVG).
 
 Mechanical, dependency-free renderer: reads the .canvas JSON and draws groups,
-text/file/link nodes and edges directly as SVG. Nothing is installed, nothing
+text/file/link nodes and edges directly as SVG. Markdown is drawn lightly:
+headings, bullets, code fences and tables; a note is given a dashed border. Nothing is installed, nothing
 is downloaded, no browser is launched.
 
 PNG output shells out to whichever converter is already on the system
@@ -42,6 +43,8 @@ import sys
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+import canvas_geom as geom
+
 PAD = 40
 CANVAS_COLORS = {
     "1": "#e03e3e",
@@ -74,6 +77,9 @@ THEMES = {
 
 BODY_SIZE = 13
 LINE_H = 18
+TABLE_SIZE = 12
+TABLE_LINE_H = 16
+TABLE_CELL_PAD = 6
 CHAR_W = 0.55  # rough advance width per char, relative to font size
 PADDING = 12
 
@@ -116,6 +122,41 @@ def wrap(text, width_px, size):
 
 
 def markdown_lines(text, width_px):
+    """Flatten light markdown into rows, top to bottom.
+
+    A row is (text, font_size, weight, family), or ("table", header, rows) for
+    a table, which is drawn as a grid and so cannot be flattened into lines.
+    """
+    out = []
+    for block in geom.blocks(text):
+        if block[0] == "table":
+            out.append(block)
+        else:
+            out += prose_lines("\n".join(block[1]), width_px)
+    return out
+
+
+def table_layout(header, body, width_px):
+    """Column widths and wrapped cells for a table drawn in width_px.
+
+    Columns share the width in proportion to their widest cell, so a column of
+    short names does not take as much room as a column of sentences.
+    Returns (widths, [(cells as wrapped lines, row height), ...]) header first.
+    """
+    chars = geom.column_chars(header, body)
+    floor = 4 * TABLE_SIZE * CHAR_W + 2 * TABLE_CELL_PAD
+    spare = max(width_px - floor * len(chars), 0)
+    widths = [floor + spare * c / sum(chars) for c in chars]
+    laid = []
+    for row in [header] + body:
+        cells = [wrap((row[n] if n < len(row) else "").replace("**", "").replace("`", ""),
+                      widths[n] - 2 * TABLE_CELL_PAD, TABLE_SIZE) or [""]
+                 for n in range(len(chars))]
+        laid.append((cells, max(len(c) for c in cells) * TABLE_LINE_H + 2 * TABLE_CELL_PAD))
+    return widths, laid
+
+
+def prose_lines(text, width_px):
     """Flatten light markdown into (text, font_size, weight, family) rows."""
     rows = []
     in_code = False
@@ -149,9 +190,19 @@ def markdown_lines(text, width_px):
     return rows
 
 
-def anchor(node, other):
-    """Pick a point on node's border facing `other`, plus the outward normal."""
+SIDES = {"top": (0, -1), "bottom": (0, 1), "left": (-1, 0), "right": (1, 0)}
+
+
+def anchor(node, other, side=None):
+    """Pick a point on node's border facing `other`, plus the outward normal.
+
+    An edge that names its side gets that side, as it does in Obsidian: it is
+    how a loop-closing edge is sent round the diagram instead of back through it.
+    """
     cx, cy = node["x"] + node["width"] / 2, node["y"] + node["height"] / 2
+    if side in SIDES:
+        nx, ny = SIDES[side]
+        return (cx + nx * node["width"] / 2, cy + ny * node["height"] / 2, nx, ny)
     ox, oy = other["x"] + other["width"] / 2, other["y"] + other["height"] / 2
     dx, dy = ox - cx, oy - cy
 
@@ -163,6 +214,17 @@ def anchor(node, other):
     return (cx, cy + sy, 0, 1 if dy > 0 else -1)
 
 
+def curve(edge, by_id):
+    """The Bezier an edge is drawn as: (x1, y1, c1x, c1y, c2x, c2y, x2, y2), or None."""
+    src, dst = by_id.get(edge.get("fromNode")), by_id.get(edge.get("toNode"))
+    if not src or not dst:
+        return None
+    x1, y1, nx1, ny1 = anchor(src, dst, edge.get("fromSide"))
+    x2, y2, nx2, ny2 = anchor(dst, src, edge.get("toSide"))
+    k = max(40, min(140, (abs(x2 - x1) + abs(y2 - y1)) / 3))
+    return (x1, y1, x1 + nx1 * k, y1 + ny1 * k, x2 + nx2 * k, y2 + ny2 * k, x2, y2)
+
+
 def render(canvas, theme):
     nodes = canvas.get("nodes") or []
     edges = canvas.get("edges") or []
@@ -171,21 +233,33 @@ def render(canvas, theme):
     if not nodes:
         raise ValueError("canvas has no nodes to export")
 
-    min_x = min(n["x"] for n in nodes) - PAD
-    min_y = min(n["y"] for n in nodes) - PAD
-    max_x = max(n["x"] + n["width"] for n in nodes) + PAD
-    max_y = max(n["y"] + n["height"] for n in nodes) + PAD
+    by_id = {n["id"]: n for n in nodes if "id" in n}
+    curves = [(e, c) for e in edges if (c := curve(e, by_id))]
+
+    # An edge sent round the diagram by its sides bulges past the cards, and its
+    # control points bound the bulge, so they count towards the picture's extent.
+    xs = [x for _, c in curves for x in c[0::2]]
+    ys = [y for _, c in curves for y in c[1::2]]
+    min_x = min([n["x"] for n in nodes] + xs) - PAD
+    min_y = min([n["y"] for n in nodes] + ys) - PAD
+    max_x = max([n["x"] + n["width"] for n in nodes] + xs) + PAD
+    max_y = max([n["y"] + n["height"] for n in nodes] + ys) + PAD
     w, h = int(max_x - min_x), int(max_y - min_y)
 
-    by_id = {n["id"]: n for n in nodes if "id" in n}
+    # One arrowhead per colour in use: a marker does not inherit its edge's
+    # stroke, so a single grey one would cap every coloured edge in grey.
+    heads = {}
+    for e in edges:
+        heads.setdefault(color_of(e, t["edge"]), f"arrow{len(heads)}")
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" '
         f'viewBox="{min_x:.0f} {min_y:.0f} {w} {h}" width="{w}" height="{h}">',
         f'<rect x="{min_x:.0f}" y="{min_y:.0f}" width="{w}" height="{h}" fill="{t["bg"]}"/>',
         "<defs>",
-        f'<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" '
-        f'markerHeight="6" orient="auto-start-reverse">'
-        f'<path d="M 0 0 L 10 5 L 0 10 z" fill="{t["edge"]}"/></marker>',
+        *(f'<marker id="{name}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" '
+          f'markerHeight="6" orient="auto-start-reverse">'
+          f'<path d="M 0 0 L 10 5 L 0 10 z" fill="{colour}"/></marker>'
+          for colour, name in heads.items()),
         "</defs>",
     ]
 
@@ -206,34 +280,34 @@ def render(canvas, theme):
                 f"{escape(str(n['label']))}</text>"
             )
 
-    # Edges under content so arrowheads tuck behind cards.
-    for e in edges:
-        src, dst = by_id.get(e.get("fromNode")), by_id.get(e.get("toNode"))
-        if not src or not dst:
-            continue
-        x1, y1, nx1, ny1 = anchor(src, dst)
-        x2, y2, nx2, ny2 = anchor(dst, src)
-        k = max(40, min(140, (abs(x2 - x1) + abs(y2 - y1)) / 3))
-        c1x, c1y = x1 + nx1 * k, y1 + ny1 * k
-        c2x, c2y = x2 + nx2 * k, y2 + ny2 * k
+    # Edges under content so arrowheads tuck behind cards. Labels are held back
+    # until every line is down, or a later edge is drawn across an earlier label.
+    labels = []
+    for e, (x1, y1, c1x, c1y, c2x, c2y, x2, y2) in curves:
         stroke = color_of(e, t["edge"])
-        end = "" if e.get("toEnd") == "none" else ' marker-end="url(#arrow)"'
-        start = ' marker-start="url(#arrow)"' if e.get("fromEnd") == "arrow" else ""
+        head = heads[stroke]
+        end = "" if e.get("toEnd") == "none" else f' marker-end="url(#{head})"'
+        start = f' marker-start="url(#{head})"' if e.get("fromEnd") == "arrow" else ""
         parts.append(
             f'<path d="M {x1:.0f} {y1:.0f} C {c1x:.0f} {c1y:.0f}, {c2x:.0f} {c2y:.0f}, '
             f'{x2:.0f} {y2:.0f}" fill="none" stroke="{stroke}" stroke-width="2"'
             f"{start}{end}/>"
         )
         if e.get("label"):
-            lx, ly = (x1 + x2) / 2, (y1 + y2) / 2
+            # The curve's own midpoint, which is the chord's midpoint only when
+            # the two ends leave in opposite directions.
+            lx = (x1 + 3 * c1x + 3 * c2x + x2) / 8
+            ly = (y1 + 3 * c1y + 3 * c2y + y2) / 8
             label = escape(str(e["label"]))
-            half = len(label) * 3.4 + 6
-            parts.append(
+            half = len(str(e["label"])) * 3.4 + 6
+            labels.append(
                 f'<rect x="{lx - half:.0f}" y="{ly - 10:.0f}" width="{half * 2:.0f}" '
                 f'height="18" rx="4" fill="{t["bg"]}" stroke="{stroke}" stroke-opacity="0.4"/>'
                 f'<text x="{lx:.0f}" y="{ly + 3:.0f}" text-anchor="middle" '
                 f'font-family="sans-serif" font-size="11" fill="{t["muted"]}">{label}</text>'
             )
+
+    parts += labels
 
     # Content nodes, in array order.
     for n in nodes:
@@ -241,9 +315,11 @@ def render(canvas, theme):
         if kind == "group":
             continue
         stroke = color_of(n, t["card_stroke"])
+        # A note is beside the diagram, not in it, and is drawn to look it.
+        dash = ' stroke-dasharray="7 5"' if geom.is_note(n) else ""
         parts.append(
             f'<rect x="{n["x"]}" y="{n["y"]}" width="{n["width"]}" height="{n["height"]}" '
-            f'rx="6" fill="{t["card"]}" stroke="{stroke}" stroke-width="2"/>'
+            f'rx="6" fill="{t["card"]}" stroke="{stroke}" stroke-width="2"{dash}/>'
         )
 
         inner = n["width"] - 2 * PADDING
@@ -259,13 +335,38 @@ def render(canvas, theme):
 
         y = n["y"] + PADDING + 4
         limit = n["y"] + n["height"] - 4
-        for text, size, weight, family in rows:
+        left = n["x"] + PADDING
+        clipped = (f'<text x="{left}" y="{limit - 2}" font-family="sans-serif" '
+                   f'font-size="11" fill="{t["muted"]}">...</text>')
+        for row in rows:
+            if row[0] == "table" and len(row) == 3:
+                widths, laid = table_layout(row[1], row[2], inner)
+                y += 8
+                for r, (cells, height) in enumerate(laid):
+                    if y + height > limit:
+                        parts.append(clipped)
+                        break
+                    x = left
+                    for width, lines in zip(widths, cells):
+                        for k, line in enumerate(lines):
+                            parts.append(
+                                f'<text x="{x + TABLE_CELL_PAD:.0f}" '
+                                f'y="{y + TABLE_CELL_PAD + (k + 1) * TABLE_LINE_H - 4:.0f}" '
+                                f'font-family="sans-serif" font-size="{TABLE_SIZE}" '
+                                f'font-weight="{"bold" if r == 0 else "normal"}" '
+                                f'fill="{t["text"]}">{escape(line)}</text>')
+                        x += width
+                    y += height
+                    parts.append(
+                        f'<line x1="{left}" y1="{y:.0f}" x2="{left + inner}" y2="{y:.0f}" '
+                        f'stroke="{t["card_stroke"]}" stroke-width="{2 if r == 0 else 1}"/>')
+                else:
+                    continue
+                break
+            text, size, weight, family = row
             y += size + 4 if size > BODY_SIZE else LINE_H
             if y > limit:
-                parts.append(
-                    f'<text x="{n["x"] + PADDING}" y="{limit - 2}" font-family="sans-serif" '
-                    f'font-size="11" fill="{t["muted"]}">...</text>'
-                )
+                parts.append(clipped)
                 break
             if not text:
                 continue

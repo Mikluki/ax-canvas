@@ -88,7 +88,12 @@ put things in - `r0`, `r1` are radial's rings, and `grid` and `force` have no or
 report, so the column is not there. Two markers appear when they apply:
 
 - `cut` on an edge - it closes a loop, so it is drawn but got no say in the ordering.
+  Build sends it round the outside of the flow rather than back through it.
 - `orphan` on a node - nothing points at it and it points at nothing.
+
+A canvas with notes or declared types gets a section for each after the flow: `NOTES`
+lists the cards that sit beside the diagram, `TYPES` every declared type, its carrier and
+how many edges carry it.
 
 There is no geometry in the map. Sizes and positions are build's, you cannot change them,
 and a number you cannot act on is one more thing to read past.
@@ -167,6 +172,56 @@ diagram is any good; a node called "Service A" means it was skipped. In step 2, 
 each component *does*, not just its name - a card reading `## Auth` alone is a label,
 not a diagram.
 
+## Saying what travels on an edge
+
+When the diagram is about what flows - a signal path, a data pipeline, a protocol - give
+the edges types. The canvas declares its own vocabulary; nothing is built in.
+
+```json
+{
+  "carriers": {"light": "2", "analog": "4", "digital": "5"},
+  "dims":     {"n": "one per node"},
+  "types": {
+    "bit":   {"carrier": "digital", "doc": "0 or 1"},
+    "level": {"carrier": "light",   "doc": "a non-negative real number"}
+  },
+  "nodes": [
+    {"id": "ctl", "type": "text", "carrier": "digital", "text": "## Control\n\nHolds the state."},
+    {"id": "mod", "type": "text", "carrier": "light", "text": "## Modulators\n\nGate the light."},
+    {"id": "key", "type": "text", "role": "key"}
+  ],
+  "edges": [
+    {"fromNode": "ctl", "toNode": "mod", "data": "mask", "type": "bit[n]", "when": "per slot"}
+  ]
+}
+```
+
+- **`carriers`** - what a value travels on, each with the colour that stands for it.
+- **`types`** - what a value is. `doc` is one or two sentences; `carrier` is optional.
+- **`dims`** - the symbols a shape may use.
+- **An edge's `type`** is a declared name with an optional shape: `bit`, `bit[n]`,
+  `level[2 x n]`. `data` names the thing and `when` qualifies it; both are optional.
+- **A node's `carrier`** colours the card. A zone can carry one too.
+
+Build writes the rest: the edge's label (`mask : bit[n], per slot`), its colour, the
+card's colour. On a typed edge `label` and `color` are build's, like geometry - change
+the declaration, not the edge. An undeclared type, carrier or shape symbol stops the
+build.
+
+A text node with `"role": "key"` is the legend. Leave its text out: build writes it from
+the declarations, so a type is explained in one place - its `doc` - and the explanation
+is on the canvas.
+
+## Notes
+
+`"role": "note"` marks a card that annotates the diagram instead of taking part in it: a
+reference table, a list of rules, the key above. A note is kept out of the flow, fitted
+to its own text and set in a column beside the diagram, so adding one moves nothing. It
+cannot sit in a zone. An edge to or from a note is drawn but gets no say in the order.
+
+A markdown table belongs in a note: its card is made wide enough for a row to stay on
+one line.
+
 ## Choosing what goes on the canvas
 
 **Zones** earn their place when the grouping is part of the architecture - a trust
@@ -182,15 +237,16 @@ right call when the ordering matters more than the components.
 
 | The diagram is about | `layout` |
 |---|---|
-| Flow, hierarchy, request path, pipeline | `dagre` (`--direction TB\|BT`) |
+| Flow, hierarchy, request path, pipeline | `dagre` (`--direction TB\|BT\|LR\|RL`) |
 | Relationships with no clear direction | `force` |
 | One thing at the centre and what hangs off it | `radial` |
 | Peers with no relationships worth drawing | `grid` |
 | A sequence of steps | `linear` |
 
 `dagre`, `force` and `radial` read your edges. With no edges they have nothing to work
-with, so use `grid`. A flow runs top to bottom; `--direction BT` builds it upwards.
-There is no left-to-right.
+with, so use `grid`. A flow runs top to bottom; `--direction BT` builds it upwards and
+`LR` or `RL` sideways. A sideways flow widens each gap to fit the labels that cross it,
+so it suits a short chain with long labels and gets very wide past six or seven steps.
 
 **Colour** is optional and means whatever you make it mean, as long as it is consistent
 within one canvas. Omit it for no colour.
@@ -216,6 +272,9 @@ when one path through the diagram matters more than the rest.
 | `declares group 'x' but sits outside it` | Only from `--keep-positions`. Rebuild without it |
 | `no node 'x' on this canvas` | From `set-text`. `canvas print <file>` lists the ids |
 | `'direction' is 'sideways'` | A layout knob in the file has a value the layout does not take |
+| `has type 'x[n]', but 'x' is not declared in 'types'` | Declare it at the top level, or fix the name. The same goes for a carrier and for a shape symbol in `dims` |
+| `has role 'x'` | Only `note` and `key` exist. Leave `role` out for a card in the flow |
+| `note 'x' declares 'group'` | A note sits beside the diagram. Drop its `group` |
 | `nodes is a lot to read on one canvas` | A warning, not an error. Consider splitting by subsystem |
 
 ## Adding an image
