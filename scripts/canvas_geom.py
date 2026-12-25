@@ -45,6 +45,20 @@ LINE_H = 24
 TEXT_PAD = 40
 MIN_TEXT_H = 120
 
+# What a card's text costs beyond its running lines. Blocks - a heading, a
+# paragraph, a list, a code block - are set apart by a gap, whether or not the
+# source has a blank line between them. A heading is set larger. A list item
+# carries a little space of its own, and so does the list. A fence marker draws
+# nothing, but the code block it opens or closes has padding, and a code line is
+# set smaller than prose. Each figure is the larger of what Obsidian and
+# `canvas open` give it, so a card is never shorter than its text.
+BLOCK_GAP = 16
+HEADING_H = {1: 40, 2: 36, 3: 34}
+SMALL_HEADING_H = 30
+LIST_PAD = 5
+CODE_LINE_H = 22
+CODE_PAD = 8
+
 # Card width is chosen, not authored, and it is chosen for one reason: at 300px
 # a card is 35 characters across, about half a comfortable reading measure, so a
 # wordy card becomes a tall column of broken lines. The ladder stops at 640
@@ -79,9 +93,16 @@ NOTE_ROLES = ("note", "key")
 # A markdown table is drawn as a grid, not as wrapped prose. A row is taller
 # than a text line because a cell carries its own padding, and a card holding a
 # table may grow past the reading ladder: a table that wraps is not a table.
-TABLE_ROW_H = 36
+TABLE_ROW_H = 38
 TABLE_CELL_PAD = 24
 MAX_TABLE_W = 960
+
+# A line inside a code fence is set in a fixed-width face and does not wrap, so
+# like a table row it asks for a width instead of taking the one it is given.
+# Fixed-width characters are wider than the prose average CHAR_W stands for, and
+# the block they sit in has padding of its own on either side.
+CODE_CHAR_W = 8.5
+CODE_PAD_X = 12
 
 
 def snap(value):
@@ -243,34 +264,106 @@ def _fit(cards):
     return CARD_WIDTHS[-1]
 
 
+_FENCE = re.compile(r"^[ \t]*```")
+
+
 def wrapped_lines(text, width):
     """How many rendered lines a markdown string takes at this width."""
     per_line = max(int((width - TEXT_PAD) / CHAR_W), 12)
     return sum(max(1, -(-len(raw) // per_line)) for raw in (text or "").split("\n"))
 
 
+_HEADING = re.compile(r"^(#{1,6})\s")
+_BULLET = re.compile(r"^([-*+]|\d+[.)])\s")
+
+
+def prose_height(lines, width):
+    """Height of a run of markdown lines: each line costed for what it is."""
+    per_line = max(int((width - TEXT_PAD) / CHAR_W), 12)
+    height, fenced, before = 0.0, False, None
+    for raw in lines:
+        line = raw.strip()
+        if _FENCE.match(raw):
+            fenced = not fenced
+            kind = "code" if fenced else "fence-end"
+        elif fenced:
+            kind = "code"
+        elif not line:
+            before = "blank" if before else None
+            continue
+        elif _HEADING.match(line):
+            kind = "heading"
+        elif _BULLET.match(line):
+            kind = "bullet"
+        else:
+            kind = "text"
+
+        # A new block starts after a blank line, at a heading, after one, where
+        # a list or a code block begins, and after a code block ends.
+        opens = (before == "blank" or kind == "heading" or before == "heading"
+                 or (kind in ("bullet", "code") and before != kind)
+                 or before == "fence-end")
+        if before and opens:
+            height += BLOCK_GAP
+        if kind == "bullet" and before != "bullet":
+            height += LIST_PAD
+
+        if _FENCE.match(raw):
+            height += CODE_PAD
+        elif kind == "code":
+            height += CODE_LINE_H
+        else:
+            folds = max(1, -(-len(line) // per_line))
+            if kind == "heading":
+                level = len(_HEADING.match(line).group(1))
+                height += folds * HEADING_H.get(level, SMALL_HEADING_H)
+            else:
+                height += folds * LINE_H + (LIST_PAD if kind == "bullet" else 0)
+        before = kind
+    return height
+
+
+def code_lines(text):
+    """The lines that sit inside code fences."""
+    out, inside = [], False
+    for line in (text or "").split("\n"):
+        if _FENCE.match(line):
+            inside = not inside
+        elif inside:
+            out.append(line)
+    return out
+
+
 def natural_width(text):
-    """The least width this text can be shown at: its widest table, on the grid.
+    """The least width this text can be shown at, on the grid: its widest table
+    or its longest fenced line, whichever asks for more.
 
     Zero for prose, which wraps to whatever it is given. Capped, because past
-    MAX_TABLE_W a wide table is better wrapped than followed off the screen.
+    MAX_TABLE_W a wide table is better wrapped than followed off the screen, and
+    a fenced line that long is better cut than allowed to set the card's width.
     """
     widest = max((table_width(block[1], block[2])
                   for block in blocks(text) if block[0] == "table"), default=0)
+    code = max((len(line.rstrip()) for line in code_lines(text)), default=0)
+    if code:
+        widest = max(widest, code * CODE_CHAR_W + 2 * CODE_PAD_X + TEXT_PAD)
     return int(math.ceil(min(widest, MAX_TABLE_W) / GRID) * GRID)
 
 
 def text_height(text, width):
-    """Height of a markdown card: its prose wrapped and its tables row by row."""
-    height = 0.0
+    """Height of a markdown card: its prose wrapped and its tables row by row,
+    with a gap wherever one gives way to the other."""
+    parts = []
     for block in blocks(text):
         if block[0] == "text":
-            height += wrapped_lines("\n".join(block[1]), width) * LINE_H
+            if any(line.strip() for line in block[1]):
+                parts.append(prose_height(block[1], width))
         else:
             # A table wider than the card wraps inside its cells; count the
             # lines that costs rather than pretend the rows stay one line tall.
             folds = max(1, math.ceil(table_width(block[1], block[2]) / width))
-            height += (1 + len(block[2])) * TABLE_ROW_H * folds
+            parts.append((1 + len(block[2])) * TABLE_ROW_H * folds)
+    height = sum(parts) + BLOCK_GAP * max(len(parts) - 1, 0)
     return max(snap(height + TEXT_PAD), MIN_TEXT_H)
 
 

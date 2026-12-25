@@ -226,6 +226,11 @@ cannot sit in a zone. An edge to or from a note is drawn but gets no say in the 
 A markdown table belongs in a note: its card is made wide enough for a row to stay on
 one line.
 
+A code fence does the same on any card: a fenced line never wraps, so the card is made
+as wide as its longest one. Put a formula or a few lines of pseudocode in a fence, one
+statement per line; two inline code spans on consecutive lines are joined into one
+paragraph and break wherever the card ends.
+
 ## Choosing what goes on the canvas
 
 **Zones** earn their place when the grouping is part of the architecture - a trust

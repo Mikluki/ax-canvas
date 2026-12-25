@@ -861,6 +861,19 @@ def test_tables(tmp):
     check("a line with pipes and no rule under it stays prose",
           code == 0 and json.loads(path.read_text())["nodes"][0]["width"] == 300, err.strip()[:120])
 
+    # A fenced line does not wrap, so the card has to be as wide as the line.
+    line = "total[i] = sum over j of weight[i,j] * signal[j]"
+    fenced = {"layout": "grid", "nodes": [
+        {"id": "f", "type": "text", "text": f"## Sum\n\n```\n{line}\n```"},
+        {"id": "g", "type": "text", "text": f"## Sum\n\n{line}"}], "edges": []}
+    path = write(tmp / "fenced.canvas", fenced)
+    code, out, err = run("build", path)
+    node = {n["id"]: n for n in json.loads(path.read_text())["nodes"]} if code == 0 else {}
+    check("a card is wide enough for its longest fenced line",
+          code == 0 and node["f"]["width"] >= len(line) * 8.5, f'{node.get("f", {}).get("width")}')
+    check("the same line as prose wraps and asks for nothing",
+          code == 0 and node["g"]["width"] == 300, f'{node.get("g", {}).get("width")}')
+
 
 def test_open(tmp):
     section("OPEN")
