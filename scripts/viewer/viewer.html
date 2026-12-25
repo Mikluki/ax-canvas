@@ -12,10 +12,13 @@
   /* Text cards. The library centres a card's text both ways in a box that is
      14px wider than the card (width 100% plus padding, no border-box), so the
      text runs to the right border, and whatever height the card has to spare
-     is split above and below it. Here the text starts at the top left with the
-     same margin on every side. Line height 1.5 and a 16px gap between
-     blocks are the figures `canvas build` sizes a card for (canvas_geom.py),
-     so a card is about as full here as build expects.
+     is split above and below it. Here the text starts at the top left, 16px in.
+     The pad below is 6px, not 16: `canvas build` rounds a card's height up to
+     its 20px grid, which adds 0 to 19px under the text, so the two together
+     come to about the 16px of the other three sides.
+     Line height, the gap between blocks and every size below are the figures
+     build sizes a card with (canvas_geom.py, "What a card's text costs").
+     Change one here and change it there.
      `body` in front only outranks the library's own rules, which it adds to
      the page after this sheet. */
   body .JSON-Canvas-Viewer .JCV-overlay-container .JCV-content.JCV-markdown-content {
@@ -25,11 +28,13 @@
     align-items: flex-start;
   }
   body .JSON-Canvas-Viewer .JCV-overlay-container .JCV-parsed-content-wrapper {
-    padding: 16px;
-    gap: 16px;
+    padding: 16px 16px 6px;
     line-height: 1.5;
     scrollbar-gutter: auto;
   }
+  /* The library sets a paragraph at 21px a line and leaves a list item at the
+     wrapper's line height. One figure for both. */
+  body .JSON-Canvas-Viewer .JCV-markdown-content p { line-height: 1.5; }
 
   /* Code. Monospace text comes out at 13px beside 16px prose unless it is
      given a size. A fenced block is one panel, not a pill per line: the
@@ -40,7 +45,7 @@
   body .JSON-Canvas-Viewer .JCV-markdown-content pre code {
     display: block;
     box-sizing: border-box;
-    padding: 8px 10px;
+    padding: 3px 8px;
     overflow: hidden;
   }
   #err {

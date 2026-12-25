@@ -31,9 +31,9 @@ GAP = 60
 # columns, so this is room enough. That is the whole reason the flow is vertical.
 LAYER_GAP = 120
 
-# Padding inside a group box, and the extra top margin its label occupies.
+# Padding inside a group box, the same on all four sides. The label needs none
+# of it: Obsidian and `canvas open` both draw it above the box, outside.
 GROUP_PAD = 40
-GROUP_LABEL_H = 40
 
 # Text sizing. These are estimates for Obsidian's default theme at default zoom:
 # roughly 7.5px per character and 24px per rendered line, plus card padding.
@@ -50,14 +50,23 @@ MIN_TEXT_H = 120
 # source has a blank line between them. A heading is set larger. A list item
 # carries a little space of its own, and so does the list. A fence marker draws
 # nothing, but the code block it opens or closes has padding, and a code line is
-# set smaller than prose. Each figure is the larger of what Obsidian and
-# `canvas open` give it, so a card is never shorter than its text.
-BLOCK_GAP = 16
-HEADING_H = {1: 40, 2: 36, 3: 34}
-SMALL_HEADING_H = 30
+# set smaller than prose.
+#
+# These figures are the ones `canvas open` draws with (scripts/viewer), measured
+# there, because it cuts off what does not fit. Obsidian sets a little more air
+# between blocks and scrolls a card that comes out short, so nothing is lost
+# there. A height is rounded up to the grid, never down, and the pad below the
+# text is smaller than the one above it by about what that rounding adds.
+BLOCK_GAP = 12
+HEADING_PX = {1: 25, 2: 23, 3: 22, 4: 20, 5: 19, 6: 17}
+BODY_PX = 16
+LINE_RATIO = 1.5
 LIST_PAD = 5
-CODE_LINE_H = 22
-CODE_PAD = 8
+LIST_INDENT = 16
+CODE_LINE_H = 21
+CODE_PAD = 3
+TEXT_PAD_X = 32
+TEXT_PAD_V = 22
 
 # Card width is chosen, not authored, and it is chosen for one reason: at 300px
 # a card is 35 characters across, about half a comfortable reading measure, so a
@@ -108,6 +117,11 @@ CODE_PAD_X = 12
 def snap(value):
     """Round to the 20px grid."""
     return int(round(value / GRID) * GRID)
+
+
+def _up(value):
+    """Round up to the 20px grid: for a size that must not come out short."""
+    return int(math.ceil(value / GRID) * GRID)
 
 
 def is_note(node):
@@ -277,9 +291,31 @@ _HEADING = re.compile(r"^(#{1,6})\s")
 _BULLET = re.compile(r"^([-*+]|\d+[.)])\s")
 
 
+def _folds(text, room, char_w):
+    """How many lines `text` takes in `room` pixels, breaking between words.
+
+    Words are packed greedily, as a browser packs them. Dividing the length by
+    the line's capacity instead counts a line that ends a few characters short
+    as full, and comes out one line over on about one paragraph in ten.
+    """
+    per_line = max(int(room / char_w), 8)
+    lines, used = 1, 0
+    for word in text.replace("**", "").replace("`", "").split():
+        need = len(word) + (1 if used else 0)
+        if used and used + need > per_line:
+            lines += 1
+            used = len(word)
+        else:
+            used += need
+        while used > per_line:          # a word longer than the line is cut
+            lines += 1
+            used -= per_line
+    return lines
+
+
 def prose_height(lines, width):
     """Height of a run of markdown lines: each line costed for what it is."""
-    per_line = max(int((width - TEXT_PAD) / CHAR_W), 12)
+    room = width - TEXT_PAD_X
     height, fenced, before = 0.0, False, None
     for raw in lines:
         line = raw.strip()
@@ -312,13 +348,17 @@ def prose_height(lines, width):
             height += CODE_PAD
         elif kind == "code":
             height += CODE_LINE_H
+        elif kind == "heading":
+            marks, body = line.split(None, 1) if " " in line else (line, "")
+            px = HEADING_PX[len(marks)]
+            # A heading is bold as well as large; bold runs about a tenth wider.
+            folds = _folds(body, room, CHAR_W * px / BODY_PX * 1.1)
+            height += folds * math.ceil(px * LINE_RATIO)
+        elif kind == "bullet":
+            body = _BULLET.sub("", line, count=1)
+            height += _folds(body, room - LIST_INDENT, CHAR_W) * LINE_H + LIST_PAD
         else:
-            folds = max(1, -(-len(line) // per_line))
-            if kind == "heading":
-                level = len(_HEADING.match(line).group(1))
-                height += folds * HEADING_H.get(level, SMALL_HEADING_H)
-            else:
-                height += folds * LINE_H + (LIST_PAD if kind == "bullet" else 0)
+            height += _folds(line, room, CHAR_W) * LINE_H
         before = kind
     return height
 
@@ -364,7 +404,7 @@ def text_height(text, width):
             folds = max(1, math.ceil(table_width(block[1], block[2]) / width))
             parts.append((1 + len(block[2])) * TABLE_ROW_H * folds)
     height = sum(parts) + BLOCK_GAP * max(len(parts) - 1, 0)
-    return max(snap(height + TEXT_PAD), MIN_TEXT_H)
+    return max(_up(height + TEXT_PAD_V), MIN_TEXT_H)
 
 
 # ─────────────────────────────────────────── layout primitives
@@ -852,7 +892,7 @@ def arrange(nodes, edges, algorithm, opts=None):
         local[group["id"]] = pos
         right, bottom = _extent(pos, mine)
         group["width"] = snap(right + GROUP_PAD * 2)
-        group["height"] = snap(bottom + GROUP_PAD * 2 + GROUP_LABEL_H)
+        group["height"] = snap(bottom + GROUP_PAD * 2)
 
     # 2. Treat each group as one box and arrange those alongside the loose nodes,
     #    with every edge lifted to the level of the box that contains its ends.
@@ -887,8 +927,7 @@ def arrange(nodes, edges, algorithm, opts=None):
         inner = local.get(group["id"])
         if not inner:
             continue
-        placed = _shift(inner, group["x"] + GROUP_PAD,
-                        group["y"] + GROUP_PAD + GROUP_LABEL_H)
+        placed = _shift(inner, group["x"] + GROUP_PAD, group["y"] + GROUP_PAD)
         for node in members[group["id"]]:
             x, y = placed[node["id"]]
             node["x"], node["y"] = snap(x), snap(y)
@@ -906,8 +945,8 @@ def arrange(nodes, edges, algorithm, opts=None):
             continue
         right = max(n["x"] + n["width"] for n in mine) + GROUP_PAD
         bottom = max(n["y"] + n["height"] for n in mine) + GROUP_PAD
-        group["width"] = snap(max(group["width"], right - group["x"] + GRID))
-        group["height"] = snap(max(group["height"], bottom - group["y"] + GRID))
+        group["width"] = max(group["width"], _up(right - group["x"]))
+        group["height"] = max(group["height"], _up(bottom - group["y"]))
 
     # 5. Notes go in a column beside the diagram, in the order they were written.
     #    Beside rather than below: a flow grows downwards as it is extended, and
