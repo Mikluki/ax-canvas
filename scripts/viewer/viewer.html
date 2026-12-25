@@ -33,6 +33,18 @@ const ZOOM_STEP = 1.15;
 // In log-scale, one big step is ~2.9 small ones, near PAN_BIG/PAN.
 const ZOOM_STEP_BIG = 1.5;
 
+// The six preset colours, replaced. The library fills an edge label with the
+// edge's colour and picks the text by one rule: dark text when the colour's HSL
+// lightness is 70 or more, light text below. Its own presets sit on the wrong
+// side of that rule (light text on orange is 2.1:1). These keep each hue and
+// move only the lightness, to the nearest value where the text the rule picks
+// reaches 4.5:1 on a light page and 7:1 on a dark one. The same move lifts
+// every line and border to 4.9:1 or better against the page.
+const COLORS = {
+  dark:  { 1: '#ff8589', 2: '#f4a371', 3: '#f8c76d', 4: '#75f0b9', 5: '#75aaff', 6: '#b999ff' },
+  light: { 1: '#d9171d', 2: '#bf450d', 3: '#8d6611', 4: '#008040', 5: '#145fff', 6: '#794bec' },
+};
+
 const dark = matchMedia('(prefers-color-scheme: dark)');
 
 try {
@@ -41,6 +53,7 @@ try {
     canvas: await fetchCanvas('__MOUNT__/canvas.json'),
     parser,
     theme: dark.matches ? 'dark' : 'light',
+    colors: COLORS,
     pointeract: { zoomFactor: ZOOM_FACTOR },
   }, [Minimap, Controls]);
 

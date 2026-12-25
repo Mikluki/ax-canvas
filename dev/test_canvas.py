@@ -636,6 +636,24 @@ def test_cycles(tmp):
           f'{len({n["y"] for n in data["nodes"]})} rows')
     check("a cycle does not overlap", overlapping(data) is None)
 
+    # A loop that starts on a loose card and passes through a zone. Zones are
+    # laid out as boxes ahead of the loose cards; finding the loop again in that
+    # order broke it at start -> zone, and the card the map called d0 came last.
+    path = write(tmp / "zoned.canvas", {"layout": "dagre", "nodes": [
+        {"id": "z", "type": "group", "label": "Zone"},
+        {"id": "start", "type": "text", "text": "## Start\n\nThe first step."},
+        {"id": "mid", "type": "text", "group": "z", "text": "## Mid\n\nIn the zone."},
+        {"id": "end", "type": "text", "text": "## End\n\nThe last step."}],
+        "edges": [{"fromNode": "start", "toNode": "mid"},
+                  {"fromNode": "mid", "toNode": "end"},
+                  {"fromNode": "end", "toNode": "start"}]})
+    code, out, err = run("build", path)
+    y = {n["id"]: n["y"] for n in json.loads(path.read_text())["nodes"]}
+    check("the map breaks the loop at the edge back to the first card",
+          '-> start  cut' in out, out.strip()[:300])
+    check("the layout breaks it at the same edge",
+          code == 0 and y["start"] < y["mid"] < y["end"], str(y))
+
 
 def typed():
     """A three-step loop with a declared vocabulary, a key and a reference note."""

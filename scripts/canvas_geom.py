@@ -730,6 +730,14 @@ def arrange(nodes, edges, algorithm, opts=None):
     wired = [e for e in edges if isinstance(e, dict)
              and e.get("fromNode") in flowing and e.get("toNode") in flowing]
     pairs = [(e.get("fromNode"), e.get("toNode")) for e in wired]
+
+    # Which edges close a loop is decided once, on the cards in the order they
+    # were written - the call the map and the loop routing make too. Stage 2
+    # below sees zones as boxes, listed before the loose cards; left to find
+    # the loop again in that order it can break it at a different edge, and the
+    # card the map calls d0 ends up last.
+    _, cut, _ = structure([n["id"] for n in content], pairs, algorithm, opts)
+    pairs = [p for p in pairs if p not in cut]
     label_px = {(e.get("fromNode"), e.get("toNode")): len(str(e["label"])) * CHAR_W + GRID
                 for e in wired if e.get("label")}
 
