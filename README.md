@@ -209,13 +209,13 @@ The canvas is re-read on every request, so a rebuild shows up on browser refresh
 need to restart the server. The page does not follow rebuilds on its own: the viewer's
 `load` fits the whole canvas again, which would throw away the pan and zoom you had.
 
-Vim navigation. Motions take a count, so `12l` pans twelve steps right and `3o` zooms in
-three.
+Vim navigation. Zooms and `Ctrl-d` `Ctrl-u` take a count, so `3o` zooms in three; the
+pans do not. A pan glides: a press covers its step, a held key keeps panning until it comes up.
 
 | key | |
 | --- | --- |
-| `h` `j` `k` `l` | pan, 15% of the viewport |
-| `H` `J` `K` `L` | pan, 45% |
+| `h` `j` `k` `l` | pan, 15% of the viewport a press; hold to keep going |
+| `H` `J` `K` `L` | pan, 45% a press, three times as fast held |
 | `Ctrl-d` `Ctrl-u` | half a screen down / up |
 | `o` `i` | zoom in / out about the centre, 15% a press (`+` `-` too) |
 | `O` `I` | zoom in / out, 50% a press |

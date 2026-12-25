@@ -25,9 +25,11 @@ import { JSONCanvasViewer, parser, fetchCanvas, Minimap, Controls }
 const ZOOM_FACTOR = 0.02;
 
 // Pan distances, as a fraction of the viewport, so a keypress covers the same
-// visual ground at any scale.
+// visual ground at any scale. A press glides its distance in PAN_SECONDS; held,
+// the pan runs on at that speed until the key comes up.
 const PAN = 0.15;
 const PAN_BIG = 0.45;
+const PAN_SECONDS = 0.125;
 const PAN_PAGE = 0.5;
 const ZOOM_STEP = 1.15;
 // In log-scale, one big step is ~2.9 small ones, near PAN_BIG/PAN.
@@ -86,6 +88,36 @@ try {
     return Math.min(n, 500);
   };
   const move = (dx, dy) => viewer.pan({ x: -dx, y: -dy });
+
+  // One pan at a time, a step each frame. A held key ignores its OS repeats:
+  // the run goes on by itself until keyup. Released, it finishes the press's
+  // distance, never back. `code` (KeyJ) and not `key`, so a J let go after its
+  // Shift still ends the run.
+  let run = null; // { code, dx, dy, held, travelled, last }; dx dy: the press's distance
+  const frame = time => {
+    if (!run) return;
+    const dt = run.last === null ? 16 : Math.min(50, time - run.last);
+    run.last = time;
+    let step = dt / 1000 / PAN_SECONDS; // in press distances
+    if (!run.held) step = Math.max(0, Math.min(step, 1 - run.travelled));
+    run.travelled += step;
+    move(run.dx * step, run.dy * step);
+    if (!run.held && run.travelled >= 1) run = null;
+    else requestAnimationFrame(frame);
+  };
+  const startPan = (code, [dx, dy]) => {
+    if (run && run.code === code) {
+      Object.assign(run, { held: true, travelled: 0 }); // pressed again mid-glide
+      return;
+    }
+    const idle = !run;
+    run = { code, dx, dy, held: true, travelled: 0, last: null };
+    if (idle) requestAnimationFrame(frame);
+  };
+  const release = () => { if (run) run.held = false; };
+  addEventListener('keyup', e => { if (run && e.code === run.code) release(); });
+  addEventListener('blur', release);
+
   const typing = t =>
     t instanceof HTMLElement &&
     (t.isContentEditable || /^(input|textarea|select)$/i.test(t.tagName));
@@ -124,9 +156,8 @@ try {
 
     if (key in motions) {
       e.preventDefault();
-      const n = take();
-      const [dx, dy] = motions[key]();
-      move(dx * n, dy * n);
+      count = '';
+      if (!e.repeat) startPan(e.code, motions[key]());
       return;
     }
 
