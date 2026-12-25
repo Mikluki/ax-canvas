@@ -195,48 +195,12 @@ Every command answers `--help`.
 
 ## Open
 
-`canvas open` shows a canvas in the browser. No vault, no editor. It serves the file over
-a loopback HTTP server, opens the browser at it and holds until Ctrl-C: pan, zoom,
-minimap, markdown in text nodes, system light/dark.
+`canvas open` serves a canvas on loopback and opens the browser; Ctrl-C stops it. The
+file is re-read on every request, so a rebuild shows on refresh, which also refits the view.
 
-| flag | meaning |
-| --- | --- |
-| `--base DIR` | directory relative `file` node paths resolve against (default: the canvas file's directory) |
-| `--port N` | fixed port, instead of a free one |
-| `--no-browser` | print the URL, open nothing |
-
-The canvas is re-read on every request, so a rebuild shows up on browser refresh - no
-need to restart the server. The page does not follow rebuilds on its own: the viewer's
-`load` fits the whole canvas again, which would throw away the pan and zoom you had.
-
-Vim navigation. Zooms and `Ctrl-d` `Ctrl-u` take a count, so `3o` zooms in three; the
-pans do not. A pan glides: a press covers its step, a held key keeps panning until it comes up.
-
-| key | |
-| --- | --- |
-| `h` `j` `k` `l` | pan, 15% of the viewport a press; hold to keep going |
-| `H` `J` `K` `L` | pan, 45% a press, three times as fast held |
-| `Ctrl-d` `Ctrl-u` | half a screen down / up |
-| `o` `i` | zoom in / out about the centre, 15% a press (`+` `-` too) |
-| `O` `I` | zoom in / out, 50% a press |
-| `0` | zoom back to 1:1 |
-| `gg` or `r` | fit the whole canvas |
-| `f` | fullscreen |
-| `t` | light / dark |
-| `Esc` | drop a half-typed count |
-
-A bare `0` resets the zoom; a `0` after another digit is part of the count, as in vim.
-Keys are ignored while a text field has focus.
-
-Wheel zoom is `pointeract`'s, whose step is `1 - zoomFactor/20 * deltaY`. The stock
-`zoomFactor` of `0.1` halves the scale on a single 100px notch, which is unusable;
-`scripts/viewer/viewer.html` sets `0.02`, about 10% a notch. Lower it further there for
-finer steps. Inertia is not adjustable: `InteractionHandler` overwrites any `lubricator`
-option you pass, so glide-after-scroll would need a fork of the viewer.
-
-The server binds `127.0.0.1` and serves GET only, so nothing on the network can reach it
-and the canvas cannot be edited from the browser. The viewer is one vendored file with no
-imports - see `scripts/viewer/README.md` - so it works offline.
+Keys, vim-style: `hjkl` pan (`HJKL` farther), `Ctrl-d` `Ctrl-u` half a screen, `o` `i`
+zoom (`O` `I` farther, zooms take a count), `0` 1:1, `gg` or `r` fit, `f` fullscreen,
+`t` light/dark.
 
 ## Export
 

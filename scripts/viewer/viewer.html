@@ -62,14 +62,16 @@ import { JSONCanvasViewer, parser, fetchCanvas, Minimap, Controls }
 
 // Wheel zoom. pointeract's plain-wheel step is `1 - zoomFactor/20 * deltaY`,
 // so the stock 0.1 halves the scale on a 100px notch. 0.02 makes it 10%.
+// Inertia is not adjustable: InteractionHandler overwrites any `lubricator`.
 const ZOOM_FACTOR = 0.02;
 
-// Pan distances, as a fraction of the viewport, so a keypress covers the same
-// visual ground at any scale. A press glides its distance in PAN_SECONDS; held,
-// the pan runs on at that speed until the key comes up.
-const PAN = 0.15;
-const PAN_BIG = 0.45;
-const PAN_SECONDS = 0.125;
+// Pan distances, as a fraction of the viewport's shorter side, so a keypress
+// covers the same visual ground at any scale and the same in every direction.
+// A press glides its distance in PAN_SECONDS; held, the pan runs on at that
+// speed until the key comes up.
+const PAN = 0.08;
+const PAN_BIG = 0.24;
+const PAN_SECONDS = 0.1;
 const PAN_PAGE = 0.5;
 const ZOOM_STEP = 1.15;
 // In log-scale, one big step is ~2.9 small ones, near PAN_BIG/PAN.
@@ -103,19 +105,20 @@ try {
 
   const vw = () => document.body.clientWidth;
   const vh = () => document.body.clientHeight;
+  const side = () => Math.min(vw(), vh());
   const centre = () => ({ x: vw() / 2, y: vh() / 2 });
 
   // Where the viewport moves. viewer.pan shifts the canvas, so it takes the
   // negation of these.
   const motions = {
-    h: () => [-PAN * vw(), 0],
-    l: () => [PAN * vw(), 0],
-    k: () => [0, -PAN * vh()],
-    j: () => [0, PAN * vh()],
-    H: () => [-PAN_BIG * vw(), 0],
-    L: () => [PAN_BIG * vw(), 0],
-    K: () => [0, -PAN_BIG * vh()],
-    J: () => [0, PAN_BIG * vh()],
+    h: () => [-PAN * side(), 0],
+    l: () => [PAN * side(), 0],
+    k: () => [0, -PAN * side()],
+    j: () => [0, PAN * side()],
+    H: () => [-PAN_BIG * side(), 0],
+    L: () => [PAN_BIG * side(), 0],
+    K: () => [0, -PAN_BIG * side()],
+    J: () => [0, PAN_BIG * side()],
   };
 
   let count = '';
